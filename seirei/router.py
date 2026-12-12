@@ -69,6 +69,16 @@ CHECK_FORMAT = {
         },
     },
 }
+RANK_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "priority_ranking", "strict": True,
+        "schema": {
+            "type": "object", "additionalProperties": False, "required": ["order"],
+            "properties": {"order": {"type": "array", "items": {"type": "string"}}},
+        },
+    },
+}
 CHECK_REPORT = {
     "name": "report_constitution_check",
     "description": "仅报告本次宪法核对的结论，conflict 为具体冲突说明，无冲突时填空字符串。",
@@ -343,7 +353,9 @@ class OpenRouter:
         check = payload.get("stage") == "check"
         # Qwen3.5 Flash on Alibaba supports JSON Object in non-thinking mode.
         # The aggregate catalog can also advertise JSON Schema for this endpoint.
-        qwen_check = check and model.partition(":")[0] in {"qwen/qwen3.5-flash", "qwen/qwen3.5-flash-02-23"}
+        ranking = payload.get("stage") == "rank"
+        qwen = model.partition(":")[0] in {"qwen/qwen3.5-flash", "qwen/qwen3.5-flash-02-23"}
+        qwen_check = check and qwen
         report = qwen_check and self.retry_checks
         if report:
             system += "\n请仅通过 report_constitution_check 提交上述 JSON 对象一次，不附加正文。"
@@ -356,7 +368,7 @@ class OpenRouter:
         }
         if self.max_tokens is not None:
             body["max_tokens"] = self.max_tokens
-        if qwen_check:
+        if qwen_check or (ranking and qwen):
             body["reasoning"] = {"enabled": False}
             body["provider"] = {"require_parameters": True}
             if report:
@@ -364,8 +376,8 @@ class OpenRouter:
                 body["tool_choice"] = {"type": "function", "function": {"name": CHECK_REPORT["name"]}}
             else:
                 body["response_format"] = {"type": "json_object"}
-        elif check and model in self.schema_models:
-            body["response_format"] = CHECK_FORMAT
+        elif (check or ranking) and model in self.schema_models:
+            body["response_format"] = CHECK_FORMAT if check else RANK_FORMAT
             body["provider"] = {"require_parameters": True}
         elif model in self.json_models:
             body["response_format"] = {"type": "json_object"}

@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .demo import OPTIONS, SEATS
 from .factions import GROUPS
 from .pricing import arena_scores, require_weights, score_source
+from .priority import Election
 from .project import MAX_BYTES, PathConflict, Snapshot, target_folder
 from .router import ReplyError
 
@@ -196,6 +197,7 @@ class Session:
         self.identity = original.root.stat()
         self.members = {}
         self.options = {}
+        self.election = None
         self.info = {"state": "pending", "members": []}
         if original.folders is not None:
             self.info["folderFiles"] = list(original.files)
@@ -237,6 +239,7 @@ class Session:
         for key in ("summary", "diff", "paths", "previewId", "error", "tests", "final", "winner", "selected"):
             self.info.pop(key, None)
         self.options = {}
+        self.election = None
         self.members = {m: Member(m, self.task, self.original) for m in self.task["models"]}
         self.info.update(state="running", members=[m.info for m in self.members.values()])
 
@@ -316,6 +319,7 @@ class Session:
         with lock:
             final = {"rows": [], "polls": {}, "excerpt": any(c["excerpt"] for c in candidates)}
             self.info.update(state="selecting", final=final)
+        passed = []
         for candidate in sorted(candidates, key=priority):
             if stopped.is_set():
                 return
@@ -332,10 +336,32 @@ class Session:
                 if topic["challenged"]:
                     continue
                 if result["outcome"] == "yes":
-                    self._select(option)
-                    return
+                    passed.append(candidate)
+        if not passed:
+            with lock:
+                self.info.update(state="unresolved", error="没有方案同时满足否决阈值和双多数要求，请修订复议。")
+            return
         with lock:
-            self.info.update(state="unresolved", error="没有方案同时满足否决阈值和双多数要求，请修订复议。")
+            self.election = Election(debate, passed, weight)
+            final["ranking"] = self.election.info
+            final["ranking"]["titles"] = {c["id"]: (c["summary"] or c.get("report", ""))[:120] for c in passed}
+        self.rank_options(provider, lock, stopped)
+
+    def rank_options(self, provider, lock, stopped):
+        with lock:
+            self.info["state"] = "ranking"
+        self.election.collect(provider)
+        with lock:
+            if stopped.is_set():
+                return
+            result = self.election.info
+            if result["state"] != "selected":
+                self.info["state"] = result["state"]
+                return
+            key = result["winner"]
+            final = self.info["final"]
+            final.update(current=key, rows=final["polls"][key]["rows"])
+            self._select(key)
 
     def execute(self, provider, sandbox, digest, lock, stopped, failure, debate=None):
         def work(member):

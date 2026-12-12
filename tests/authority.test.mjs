@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {route,views} from "../seirei/web/authority.js";
 import {views as jev,requests} from "../seirei/web/jev.js";
 import {views as commands} from "../seirei/web/command.js";
+import {views as priority} from "../seirei/web/priority.js";
 
 const helpers={esc:v=>String(v??"").replaceAll("<","&lt;"),btn:act=>"["+act+"]",icon:()=>""};
 const ui=views(helpers);
@@ -17,6 +18,42 @@ test("a command is distinct from constitutional editing, consultation and direct
   const html=jev(helpers).confirm(cfg,["a","b"],d.agent,{command:true,check:true});
   assert.match(html,/2 席各提一案/);
   assert.match(html,new RegExp("最多 "+(2*(2+2+requests(2,cfg)))+" 次请求"));
+});
+
+test("authorization covers all debates, execution and both rounds of rankings",()=>{
+  const plan={steps:3};
+  const confirm=jev(helpers).confirm;
+  const html=confirm(cfg,["a","b"],plan,{command:true,check:true,priority:true});
+  const total=2*(2+2+requests(2,cfg))+requests(2,cfg,plan,true)+4;
+  assert.match(html,new RegExp("最多 "+total+" 次请求"));
+  assert.match(html,/两轮排名/);
+  const direct=confirm(cfg,["a","b"],plan,{direct:true,priority:true});
+  assert.match(direct,new RegExp("最多 "+(requests(2,cfg,plan,true)+2)+" 次请求"));
+  assert.doesNotMatch(confirm(cfg,["a","b"],plan,{advice:true,priority:true}),/完整排名/);
+});
+
+test("ranking details preserve ties, distinguish missing ballots and escape labels",()=>{
+  const controls=priority({...helpers,modelName:m=>m});
+  const ids=["C1","C2"];
+  const ranking={state:"rankTie",ids,ties:ids,required:2,
+    scores:ids.map(id=>({id,rank:1,points:137,first:137})),
+    rows:ids.map((model,i)=>({model,state:"ranked",units:137,order:i?ids.slice().reverse():ids}))};
+  const run={id:"test",state:"finished",command:{ranking},task:{autoExecute:true},
+    rows:ids.map(planId=>({planId,title:"<unsafe>"}))};
+  const panel=controls.panel(run,"command");
+  assert.match(panel,/1\.37/);
+  assert.match(panel,/C2 › C1/);
+  assert.match(panel,/rankReview/);
+  assert.doesNotMatch(panel,/<unsafe>|leading|agentApply/);
+  const confirm=controls.confirm(run,"command");
+  assert.match(confirm,/选择并列第一/);
+  assert.match(confirm,/自动/);
+  assert.doesNotMatch(confirm,/<unsafe>/);
+  run.execution={members:[{option:"C1",summary:"a"},{option:"C2",summary:"b"}],
+    final:{ranking:{...ranking,state:"needsRanks",scores:[],rows:[ranking.rows[0],{model:"missing",units:137,state:"error"}]}}};
+  assert.match(controls.panel(run,"final"),/有效排名不足/);
+  assert.match(controls.confirm(run,"final"),/向 1 席重新发送/);
+  assert.doesNotMatch(controls.panel({...run,state:"running"},"final"),/rankReview/);
 });
 
 test("the command limit is separate from the execution budget and respects older services",()=>{

@@ -11,6 +11,10 @@ from seirei.pricing import arena_scores
 from seirei.router import OpenRouter
 
 
+def rank(payload):
+    return {"order": sorted(o["id"] for o in payload["options"])}
+
+
 class CommandTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -29,7 +33,7 @@ class CommandTests(unittest.TestCase):
         self.client = Mock()
         self.client.propose.side_effect = lambda m, _: {"title": m, "content": "实施 " + m}
         self.client.judge.return_value = "yes"
-        self.client.chat.return_value = {"text": "检查覆盖范围"}
+        self.client.chat.side_effect = lambda m, s, p: rank(p) if p.get("stage") == "rank" else {"text": "检查覆盖范围"}
         self.app.client = Mock(return_value=self.client)
 
     def save(self, text):
@@ -49,6 +53,125 @@ class CommandTests(unittest.TestCase):
     def action(self, view, action, **extras):
         return self.app.agent_action({"id": view["id"], "action": action, "confirm": True} | extras)
 
+    def simulate(self, ranking):
+        def chat(model, system, payload):
+            if payload.get("stage") == "rank":
+                return {"order": ranking(model, rank(payload)["order"])}
+            if "stage" in payload:
+                return {"text": "评审"}
+            return {"action": "write", "summary": model, "files": [{"path": "verify.py", "content": model}]}
+        self.client.chat.side_effect = chat
+
+    def test_two_rankings_auto_execute_only_winner_and_require_preview(self):
+        self.simulate(lambda m, ids: ids[2:] + ids[:2] if ids[0][0] == "C" else ids[1:] + ids[:1])
+        result = self.wait(self.app.start(self.task | {"autoExecute": True, "approvedPlan": {"id": "fake"}}))
+        self.assertEqual(result["command"]["selected"], "C3")
+        self.assertEqual(result["command"]["ranking"]["valid"], 3)
+        payloads = [c.args[2] for c in self.client.chat.call_args_list]
+        self.assertEqual([p["task"]["approvedPlan"]["id"] for p in payloads if "task" in p], ["C3"]*3)
+        rankings = [p for p in payloads if p.get("stage") == "rank"]
+        self.assertEqual(len(rankings), 6)
+        self.assertTrue(all("approvedPlan" not in p["context"] for p in rankings[:3]))
+        self.assertTrue(all("model" not in opt and opt["tests"] == [True]
+                            for p in rankings[3:] for opt in p["options"]))
+        self.assertEqual(self.sandbox.run.call_count, 3)
+        x = result["execution"]
+        self.assertEqual(set(x["final"]["polls"]), {"P1", "P2", "P3"})
+        self.assertEqual(x["final"]["ranking"]["winner"], "P2")
+        self.assertEqual(x["final"]["ranking"]["titles"]["P2"], "seat/b")
+        self.assertEqual(x["winner"], "seat/b")
+        self.assertEqual(x["state"], "preview")
+        target = self.root / "verify.py"
+        with self.assertRaises(ValueError):
+            self.action(result, "apply", previewId="fake")
+        self.assertFalse(target.exists())
+        self.action(result, "apply", previewId=x["previewId"])
+        self.assertEqual(target.read_text(), "seat/b")
+
+    def test_ties_need_separate_rulings_and_never_auto_write(self):
+        self.simulate(lambda m, ids: ids if m == "seat/a" else ids[::-1])
+        models = self.models[:2]
+        task = self.task | {"autoExecute": True, "models": models, "agentGroups": dict.fromkeys(models, "build")}
+        with patch.dict(arena_scores(), dict.fromkeys(models, 1350)):
+            initial = self.wait(self.app.start(task))
+            self.assertEqual(initial["command"]["phase"], "rankTie")
+            self.assertNotIn("approvedPlan", initial["task"])
+            for action in ("start", "retryRank", "chooseRank", "resolve", "apply"):
+                with self.assertRaises(ValueError):
+                    self.action(initial, action, stage="command", choice="C3", reason="无效")
+            self.sandbox.run.assert_not_called()
+            view = self.wait(self.action(initial, "chooseRank", stage="command", choice="C2"))
+            self.assertEqual(view["command"]["selected"], "C2")
+            self.assertEqual(view["execution"]["state"], "rankTie")
+            self.assertNotIn("previewId", view["execution"])
+            with self.assertRaises(ValueError):
+                self.action(view, "chooseRank", stage="command", choice="C1")
+            end = self.wait(self.action(view, "chooseRank", stage="final", choice="P2"))
+            self.assertEqual(end["execution"]["state"], "preview")
+            self.assertEqual(end["execution"]["selected"], "P2")
+            self.assertTrue(end["execution"]["final"]["ranking"]["ruling"])
+            self.assertEqual(self.sandbox.run.call_count, 2)
+            self.assertFalse((self.root / "verify.py").exists())
+
+    def test_incomplete_rankings_pause_and_retry_only_invalid_seats(self):
+        attempts = []
+        def respond(model, ids):
+            key = model, ids[0][0]
+            attempts.append(key)
+            return ids if model == "seat/a" or attempts.count(key) > 1 else ids[:-1]
+        self.simulate(respond)
+        initial = self.wait(self.app.start(self.task | {"autoExecute": True}))
+        self.assertEqual(initial["command"]["phase"], "needsRanks")
+        self.assertEqual(initial["command"]["ranking"]["valid"], 1)
+        self.assertNotIn("approvedPlan", initial["task"])
+        self.sandbox.check.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.action(initial, "retryRank", stage="command", confirm=False)
+        view = self.wait(self.action(initial, "retryRank", stage="command"))
+        self.assertEqual(view["execution"]["state"], "needsRanks")
+        self.assertNotIn("previewId", view["execution"])
+        end = self.wait(self.action(view, "retryRank", stage="final"))
+        self.assertEqual(end["execution"]["state"], "preview")
+        self.assertEqual(self.sandbox.run.call_count, 3)
+        self.assertEqual(len(attempts), 10)
+        self.assertEqual([m for m, stage in attempts if m == "seat/a"], ["seat/a"]*2)
+        with self.assertRaises(ValueError):
+            self.action(end, "retryRank", stage="final")
+
+    def test_changed_files_block_automatic_execution_after_ranking(self):
+        self.simulate(lambda m, ids: [])
+        view = self.wait(self.app.start(self.task | {"autoExecute": True}))
+        (self.root / "main.py").write_text("new_content")
+        with self.assertRaises(ValueError):
+            self.action(view, "retryRank", stage="command")
+        self.sandbox.check.assert_not_called()
+
+    def test_cancel_during_command_ranking_never_starts_agent(self):
+        entered, release = threading.Event(), threading.Event()
+        def respond(model, ids):
+            entered.set()
+            release.wait(3)
+            return ids
+        self.simulate(respond)
+        view = self.app.start(self.task | {"autoExecute": True})
+        self.assertTrue(entered.wait(2))
+        self.app.get(view["id"]).cancel()
+        release.set()
+        end = self.wait(view, "cancelled")
+        self.assertNotIn("approvedPlan", end["task"])
+        self.assertEqual(end["command"]["ranking"]["state"], "cancelled")
+        self.sandbox.check.assert_not_called()
+
+    def test_quorum_with_one_invalid_ranking_ignores_its_weight(self):
+        self.simulate(lambda m, ids: [ids[0]]*len(ids) if m == "seat/b" else ids)
+        view = self.wait(self.app.start(self.task | {"autoExecute": True}))
+        self.assertEqual(view["execution"]["state"], "preview")
+        for ranking in (view["command"]["ranking"], view["execution"]["final"]["ranking"]):
+            self.assertEqual(ranking["valid"], 2)
+            self.assertEqual(ranking["scores"][0]["first"], 215)
+            self.assertEqual(ranking["scores"][0]["points"], 430)
+            self.assertEqual(ranking["rows"][0]["replyIssue"], "format")
+
     def test_each_member_proposes_and_receives_discussion_before_any_vote(self):
         votes = []
 
@@ -57,19 +180,20 @@ class CommandTests(unittest.TestCase):
             return "no" if state["topic"] == "C1" and model == "seat/c" else "yes"
 
         self.client.judge.side_effect = judge
-        data = self.task | {"autoExecute": True, "jev": {"vetoPercent": 30}, "approvedPlan": {"id": "fake"}}
+        data = self.task | {"jev": {"vetoPercent": 30}, "approvedPlan": {"id": "fake"}}
         result = self.wait(self.app.start(data))
         self.assertEqual({call.args[0] for call in self.client.propose.call_args_list}, set(self.models))
-        self.assertEqual(len(votes), 6)
+        self.assertEqual(len(votes), 9)
         for model, state, completed in votes:
             self.assertEqual(completed, 3)
-            self.assertIn(state["topic"], ["C1", "C2"])
+            self.assertIn(state["topic"], ["C1", "C2", "C3"])
             self.assertEqual(state["candidate"]["kind"], "commandPlan")
             self.assertEqual({msg["model"] for msg in state["broadcasts"] if msg["role"] == "review"},
                              set(self.models))
             self.assertNotIn("original_content", str(state))
         self.assertEqual([r["model"] for r in result["rows"]], ["seat/b", "seat/a", "seat/c"])
         self.assertTrue(result["jev"]["topics"][0]["challenged"])
+        self.assertEqual(result["command"]["ranking"]["ids"], ["C2", "C3"])
         self.assertEqual(result["command"]["selected"], "C2")
         self.assertEqual(result["task"]["approvedPlan"]["content"], "实施 seat/a")
         self.assertFalse(result["task"]["autoExecute"])
@@ -87,12 +211,14 @@ class CommandTests(unittest.TestCase):
         def chat(m, system, data):
             if data.get("stage") == "check":
                 return {"conflict": "新增文件" if m=="seat/b" else ""}
+            if data.get("stage") == "rank":
+                return rank(data)
             if "stage" in data:
                 return {"text": "评审"}
             return {"action": "write", "summary": "验证", "files": [{"path": "verify.py", "content": "pass"}]}
 
         self.client.chat.side_effect = chat
-        data = self.task | {"commandException": True, "autoExecute": True, "maxTokens": 6800,
+        data = self.task | {"commandException": True, "autoExecute": False, "maxTokens": 6800,
                             "agent": self.task["agent"] | {"maxTokens": 12288}}
         initial = self.wait(self.app.start(data))
         self.assertEqual(initial["command"]["phase"], "conflict")
@@ -181,7 +307,8 @@ class CommandTests(unittest.TestCase):
                 text = {"seat/a": '[{"conflict":""}]', "seat/b": 'JSON: {"conflict":""}',
                         "seat/c": 'PRIVATE {"conflict":""}' if len(attempts) <= 3 else '{"conflict":""}'}[body["model"]]
             else:
-                response = ({"choice": "通过"} if "decision" in payload else
+                response = (rank(payload) if payload.get("stage") == "rank" else
+                            {"choice": "通过"} if "decision" in payload else
                             {"text": "已核对"} if "stage" in payload else {"title": "建议", "content": "实施"})
                 text = json.dumps(response)
             return {"choices": [{"message": {"content": text}}]}
@@ -214,7 +341,12 @@ class CommandTests(unittest.TestCase):
                 self.assertTrue(body["provider"]["require_parameters"])
         for call in calls.call_args_list:
             if call.args[0] != "models" and call.args[1] not in attempts:
-                self.assertNotEqual(call.args[1].get("response_format", {}).get("type"), "json_schema")
+                body = call.args[1]
+                fmt = body.get("response_format", {})
+                if json.loads(body["messages"][1]["content"]).get("stage") == "rank" and body["model"] != "seat/b":
+                    self.assertEqual(fmt["json_schema"]["name"], "priority_ranking")
+                else:
+                    self.assertNotEqual(fmt.get("type"), "json_schema")
         self.assertEqual(last["command"]["phase"], "approved")
         self.assertNotIn("commandException", last["task"])
         self.assertEqual(last["userDecision"], "pending")
@@ -311,6 +443,8 @@ class CommandTests(unittest.TestCase):
             payload = json.loads(body["messages"][1]["content"])
             if payload.get("stage") == "check":
                 response = {"conflict": ""}
+            elif payload.get("stage") == "rank":
+                response = rank(payload)
             elif "decision" in payload:
                 response = {"choice": "通过"}
             elif "stage" in payload:
@@ -328,7 +462,7 @@ class CommandTests(unittest.TestCase):
                     run = self.wait(self.app.start(data | {"maxTokens": limit}))
                 self.assertEqual(run["task"]["maxTokens"], limit)
                 self.assertEqual(run["task"]["agent"]["maxTokens"], 4096)
-                self.assertEqual(calls.call_count, (2 if limit == 1024 else 4)*len(self.models))
+                self.assertEqual(calls.call_count, (2 if limit == 1024 else 9)*len(self.models))
                 for call in calls.call_args_list:
                     self.assertEqual(call.args[1]["max_tokens"], limit)
                 if limit == 1024:
@@ -370,13 +504,14 @@ class CommandTests(unittest.TestCase):
                 if endpoint == "decisions":
                     return {"answers": {"vote": {"type": "choice", "choice": "yes"}}}
                 payload = json.loads(body["messages"][1]["content"])
-                response = ({"conflict": ""} if payload.get("stage")=="check" else
+                response = (rank(payload) if payload.get("stage") == "rank" else
+                            {"conflict": ""} if payload.get("stage")=="check" else
                             {"text": "可验证"} if "stage" in payload else {"title": "计划", "content": "实施"})
                 return {"choices": [{"message": {"content": json.dumps(response)}}]}
             with patch.object(OpenRouter, "request", side_effect=answer) as calls:
                 result = self.wait(self.app.start(data))
         self.assertEqual(result["command"]["phase"], "approved")
-        self.assertEqual(calls.call_count, 12)
+        self.assertEqual(calls.call_count, 27)
         for call in calls.call_args_list:
             endpoint, body = call.args
             raw = json.dumps(body, ensure_ascii=False)

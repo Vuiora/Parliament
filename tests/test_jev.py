@@ -178,6 +178,8 @@ class JevTests(unittest.TestCase):
         self.client.judge.side_effect = judge
         self.client.chat.return_value = {"action": "write", "summary": "新增文件",
                                          "files": [{"path": "result.txt", "content": "ok"}]}
+        self.client.chat.side_effect = lambda m, s, p: (
+            {"order": ["P1"]} if p.get("stage") == "rank" else self.client.chat.return_value)
         v = self.run_job(data | {"autoExecute": True})
         x = v["execution"]
         self.assertEqual(x["state"], "preview", x.get("error"))

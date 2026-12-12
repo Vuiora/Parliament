@@ -1,6 +1,7 @@
 const phases={checking:"核对命令与宪法",conflict:"等待处理核对结果",proposing:"各席独立提案",
   voting:"全院讨论与表决",approved:"提案已通过 · 等待下令",dismissed:"已由你停止",
-  unresolved:"本轮没有可执行提案",executing:"已下令执行"};
+  ranking:"正在汇总全院排名",needsRanks:"等待补征排名",rankTie:"并列第一 · 等待裁决",
+  unresolved:"本轮没有可执行提案",executing:"已启动议会执行"};
 
 export function views({esc,btn,modelName,weight}) {
   const name=m=>esc(modelName(m));
@@ -27,7 +28,7 @@ export function views({esc,btn,modelName,weight}) {
     return `<p>仅向以下 ${models.length} 席重发原命令、宪法和授权范围。保留其他席位的核对结果，包括已有的冲突提示。</p>
       <pre>${esc(models.join("\n"))}</pre>
       <p>每席核对一次，遇到限流最多追加两次重试，可能产生费用。${run.task.maxTokens?`每次输出上限 ${esc(run.task.maxTokens)} token。`:""}</p>
-      <p>全部核对通过后，${run.rows.length} 席将按原设置继续提案、讨论和表决。仍有冲突或失败时保持暂停。执行仍需你下令。</p>
+      <p>全部核对通过后，${run.rows.length} 席将按原设置继续提案、讨论和表决。仍有冲突或失败时保持暂停。${run.task.autoExecute?"选出最高分提案后，将按原授权自动在副本执行，写入仍需确认。":"执行仍需你下令。"}</p>
       <div class="actions">${btn("close","取消","outline")}${btn("confirmRecheck","确认重试核对","primary",`data-id="${esc(run.id)}"`)}</div>`;
   }
 
@@ -58,7 +59,7 @@ export function views({esc,btn,modelName,weight}) {
       ${(proposals||rows.some(r=>r.error))?`<details data-log="plans"><summary>查看各席提案和审议进度</summary>
         ${rows.map(r=>{
           const t=topics.get(r.planId);
-          const verdict=t?.challenged?"超过 P，已停止":r.planId===command.selected?"已通过":t?.result?
+          const verdict=t?.challenged?"超过 P，已停止":r.planId===command.selected?(command.ranking?"已获选":"已通过"):t?.result?.outcome==="yes"?"已通过":t?.result?
             (t.result.outcome==="disputed"?"意见分歧":"未通过"):t?"审议中":r.title?"未审议":r.error?"提交失败":"尚未提交";
           return `<details data-log="plan-${r.planId}"><summary>${r.planId} · ${name(r.model)} · ${verdict} · ${esc(r.title)}</summary>
             <p class="verbatim">${esc(r.content||r.error)}</p></details>`;
@@ -72,7 +73,7 @@ export function views({esc,btn,modelName,weight}) {
         <p>目标目录 · ${esc(run.task.agent.folder)}</p><pre>${esc(run.task.agent.checks.join("\n")||"未指定测试")}</pre>
         <h3>当前宪法</h3><p class="verbatim">${esc(run.task.constitution)}</p>
         <h3>核对结果</h3>${conflicts(run.command)}
-        <p>确认后，仅本次冲突部分以你的命令为准。议员会继续提案和讨论，不能修改宪法、扩大权限或自动执行。</p>`:
+        <p>确认后，仅本次冲突部分以你的命令为准。议员会继续提案和讨论，${run.task.autoExecute?"获选后自动在已授权副本执行。写入仍需你确认。":"不能修改宪法、扩大权限或自动执行。"}</p>`:
         "<p>结束本次命令，不执行也不写入。常驻宪法不变。</p>"}
       <div class="actions">${btn("close","取消","outline")}${btn(exception?"confirmException":"confirmDismiss",
         exception?"确认本次例外并征集提案":"确认停止","primary",`data-id="${esc(run.id)}"`)}</div>`;

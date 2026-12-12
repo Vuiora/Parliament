@@ -17,6 +17,7 @@ STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascri
           "/jev.js": ("jev.js", "text/javascript"),
           "/authority.js": ("authority.js", "text/javascript"),
           "/command.js": ("command.js", "text/javascript"),
+          "/priority.js": ("priority.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 
 
@@ -63,7 +64,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "agent": True, "councilAgent": True, "autoCreate": True, "folders": folders,
                                         "folderAccess": True, "weightedOnly": True, "jev": DEFAULTS,
                                         "assignedWeights": True, "constitution": app.constitution.read(), "commandMode": True,
-                                        "customOutputLimit": True, "timeout": app.sandbox.timeout, "key": bool(app.key),
+                                        "customOutputLimit": True, "priorityRanking": True,
+                                        "timeout": app.sandbox.timeout, "key": bool(app.key),
                                         "demo": OPTIONS if app.allow_demo else None,
                                         "history": app.history(), "writeHeader": WRITE_HEADER,
                                         "council": True, "pricing": True, "proposals": True, "backoff": True,
