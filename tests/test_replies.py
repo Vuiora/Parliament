@@ -24,6 +24,27 @@ def reply(content, finish="stop", **message):
 
 
 class ParsingTest(unittest.TestCase):
+    def test_constitution_check_accepts_one_complete_result_only(self):
+        for text in ['{"conflict":""}', '[{"conflict":""}]', json.dumps('{"conflict":""}'),
+                     '核对结果：```json\n{"conflict":"",}\n```', 'JSON: {"conflict":""}']:
+            with self.subTest(text=text):
+                self.assertEqual(parse_reply(reply(text), check=True), {"conflict": ""})
+        self.assertEqual(parse_reply(reply('[{"conflict":"条款一"}]'), check=True), {"conflict": "条款一"})
+        for text in ['[]', 'true', 'null', '无冲突', '"无冲突"', '{"conflict":false}', '{"conflict":null}',
+                     '{"conflict":"  "}', '{}', '示例：{"conflict":""}', '{"conflict":"","reason":"有冲突"}',
+                     '{"conflict":"冲突","conflict":""}', json.dumps('{"conflict":"A","conflict":""}'),
+                     '{"conflict":""', '{"conflict":""} {"conflict":"A"}', '[{"conflict":""},{"conflict":"A"}]',
+                     '[{"conflict":""}] 但存在冲突', json.dumps({"conflict":"a"*401})]:
+            with self.subTest(text=text), self.assertRaises(ReplyError) as err:
+                parse_reply(reply(text), check=True)
+            self.assertEqual(err.exception.kind, "format")
+        for finish in ["content_filter", "length"]:
+            with self.assertRaises(ReplyError):
+                parse_reply(reply('[{"conflict":""}]', finish), check=True)
+        for wrapped in ['[{"action":"write"}]', json.dumps('{"action":"write"}')]:
+            with self.assertRaises(ReplyError):
+                parse_reply(reply(wrapped))
+
     def test_unambiguous_ballot_wrappers(self):
         vote = {"choice": "no", "reason": '需保留 "}"，示例 {x}。'}
         raw = json.dumps(vote, ensure_ascii=False)

@@ -254,6 +254,7 @@ class PriceSheet:
         self._lock = threading.Lock()
         self._rows = ()
         self.json_models = None
+        self.schema_models = None
         self._expires = 0
 
     def catalog(self, *, confirm=False):
@@ -266,6 +267,7 @@ class PriceSheet:
                     raise ValueError("无法获取模型价格，请稍后重试")
                 self._rows = rows
                 self.json_models = json_capable(rows)
+                self.schema_models = json_capable(rows, "structured_outputs")
                 self._expires = time.monotonic() + PRICE_TTL
             return self._rows
 

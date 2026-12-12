@@ -1470,6 +1470,11 @@ document.addEventListener("click",async e=>{
         navigation();
         break;
       }
+      case "commandRecheck":
+        if (!config.key) {settings();break;}
+        if (current?.command?.canRecheck) modal("重试宪法核对",commandUI.recheck(current));
+        break;
+      case "confirmRecheck":await submitAgent(el,false,"recheck");break;
       case "commandException":case "commandDismiss":
         modal(act==="commandException"?"仅本次命令例外":"停止本次命令",commandUI.confirm(current,act==="commandException"));break;
       case "confirmException":case "confirmDismiss":

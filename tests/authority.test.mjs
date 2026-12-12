@@ -33,6 +33,25 @@ test("the command limit is separate from the execution budget and respects older
   assert.match(report,/执行与终选 · 12000 token/);
 });
 
+test("failed constitution checks can be retried separately on capable services",()=>{
+  const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
+  const run={id:"abc",task:{maxTokens:8192,agent:{maxTokens:4096}},state:"finished",userDecision:"pending",
+    rows:[{},{},{}],execution:{members:[]},jev:{topics:[]},command:{phase:"conflict",checks:{
+      passed:{conflict:""},opposed:{conflict:"存在冲突"},failed:{error:"<format>"}}}};
+  const legacy=controls.report(run);
+  assert.doesNotMatch(legacy,/commandRecheck|<format>/);
+  assert.match(legacy,/提示可能冲突 · 1 席/);
+  assert.match(legacy,/核对未完成 · 1 席/);
+  run.command.canRecheck=true;
+  assert.match(controls.report(run),/commandRecheck/);
+  const confirmation=controls.recheck(run);
+  assert.match(confirmation,/failed/);
+  assert.match(confirmation,/8192/);
+  assert.match(confirmation,/confirmRecheck/);
+  assert.doesNotMatch(confirmation,/passed|opposed|confirmException|agentStart/);
+  assert.doesNotMatch(controls.report({...run,state:"running"}),/commandRecheck/);
+});
+
 test("commands show a separate exception gate and display the actual plan before execution",()=>{
   const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
   const run={task:{...task,commandMode:true,agent:{folder:".",checks:[]}},state:"finished",userDecision:"pending",

@@ -131,8 +131,95 @@ class CommandTests(unittest.TestCase):
         self.save("条款已变化")
         with self.assertRaisesRegex(ValueError, "宪法已更新"):
             self.action(result, "exception")
+        with self.assertRaisesRegex(ValueError, "宪法已更新"):
+            self.action(result, "recheck")
         self.action(result, "dismiss")
         self.client.propose.assert_not_called()
+
+    def test_recheck_only_failed_seats_and_keep_existing_conflict(self):
+        self.save("限制新增文件")
+        def check(model, _system, payload):
+            self.assertEqual(payload["stage"], "check")
+            if model == "seat/c":
+                raise ValueError("未完成")
+            return {"conflict": "禁止新增" if model == "seat/a" else ""}
+
+        self.client.chat.side_effect = check
+        initial = self.wait(self.app.start(self.task | {"maxTokens": 8192}))
+        self.assertTrue(initial["command"]["canRecheck"])
+        self.assertEqual(self.client.chat.call_count, 3)
+        with self.assertRaises(ValueError):
+            self.action(initial, "recheck", confirm=False)
+        self.client.chat.reset_mock()
+        self.client.chat.side_effect = None
+        self.client.chat.return_value = {"conflict": ""}
+        result = self.wait(self.action(initial, "recheck", models=["seat/a"], maxTokens=16))
+        self.app.client.assert_called_with(8192)
+        self.client.chat.assert_called_once()
+        self.assertEqual(self.client.chat.call_args.args[0], "seat/c")
+        self.assertEqual(result["command"]["checks"]["seat/a"]["conflict"], "禁止新增")
+        self.assertFalse(result["command"]["canRecheck"])
+        self.assertEqual(result["userDecision"], "pending")
+        self.assertNotIn("commandException", result["task"])
+        with self.assertRaises(ValueError):
+            self.action(result, "recheck")
+        self.client.propose.assert_not_called()
+
+    def test_schema_capabilities_and_retry_clear_only_failed_checks(self):
+        del self.app.client
+        self.save("先检查再执行")
+        models = [{"id": m, "pricing": {"prompt": "0", "completion": "0"},
+                   "supported_parameters": ["max_tokens", *params]} for m, params in zip(
+                       self.models, (["structured_outputs"], ["response_format"], ["structured_outputs", "response_format"]))]
+        attempts = []
+        def answer(endpoint, body=None):
+            if endpoint == "models":
+                return {"data": models}
+            payload = json.loads(body["messages"][1]["content"])
+            if payload.get("stage") == "check":
+                attempts.append(body)
+                text = {"seat/a": '[{"conflict":""}]', "seat/b": 'JSON: {"conflict":""}',
+                        "seat/c": 'PRIVATE {"conflict":""}' if len(attempts) <= 3 else '{"conflict":""}'}[body["model"]]
+            else:
+                response = ({"choice": "通过"} if "decision" in payload else
+                            {"text": "已核对"} if "stage" in payload else {"title": "建议", "content": "实施"})
+                text = json.dumps(response)
+            return {"choices": [{"message": {"content": text}}]}
+
+        with patch.object(OpenRouter, "request", side_effect=answer) as calls:
+            self.app.models()
+            self.assertIn("seat/a", self.app.client(1024).schema_models)
+            data = self.task | {"topK": 3, "maxTokens": 8192}
+            quote = self.app.estimate(data)
+            data.update(models=[m["model"] for m in quote["items"]], quoteId=quote["quoteId"])
+            first = self.wait(self.app.start(data))
+            self.assertEqual(len(attempts), 3)
+            self.assertEqual(first["command"]["checks"]["seat/c"]["replyIssue"], "format")
+            self.assertNotIn("PRIVATE", str(first))
+            self.assertEqual(first["command"]["phase"], "conflict")
+            self.assertTrue(first["command"]["canRecheck"])
+            last = self.wait(self.action(first, "recheck"))
+        self.assertEqual(len(attempts), 4)
+        self.assertEqual(attempts[-1]["model"], "seat/c")
+        for body in attempts:
+            self.assertEqual(body["max_tokens"], 8192)
+            fmt = body["response_format"]
+            if body["model"] == "seat/b":
+                self.assertEqual(fmt, {"type": "json_object"})
+            else:
+                self.assertEqual(fmt["type"], "json_schema")
+                self.assertTrue(fmt["json_schema"]["strict"])
+                self.assertEqual(fmt["json_schema"]["schema"]["required"], ["conflict"])
+                self.assertFalse(fmt["json_schema"]["schema"]["additionalProperties"])
+                self.assertTrue(body["provider"]["require_parameters"])
+        for call in calls.call_args_list:
+            if call.args[0] != "models" and call.args[1] not in attempts:
+                self.assertNotEqual(call.args[1].get("response_format", {}).get("type"), "json_schema")
+        self.assertEqual(last["command"]["phase"], "approved")
+        self.assertNotIn("commandException", last["task"])
+        self.assertEqual(last["userDecision"], "pending")
+        self.assertFalse(last["execution"]["members"])
+        self.sandbox.check.assert_not_called()
 
     def test_all_plans_vetoed_or_missing_do_not_grant_permission(self):
         self.client.judge.return_value = "no"

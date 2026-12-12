@@ -53,10 +53,22 @@ class ReplyError(ValueError):
         super().__init__(message)
 
 
-def json_capable(rows):
+def json_capable(rows, parameter="response_format"):
     return frozenset(r["id"] for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)
                      and isinstance(r.get("supported_parameters"), list)
-                     and "response_format" in r["supported_parameters"])
+                     and parameter in r["supported_parameters"])
+
+
+CHECK_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "constitution_check", "strict": True,
+        "schema": {
+            "type": "object", "additionalProperties": False, "required": ["conflict"],
+            "properties": {"conflict": {"type": "string", "description": "具体冲突点，若无冲突返回空字符串"}},
+        },
+    },
+}
 
 
 def unique_fields(pairs):
@@ -110,7 +122,10 @@ BALLOT_LABEL = re.compile(
     r"\s*[:：]\s*", re.I)
 
 
-def parse_reply(data, max_tokens=None, *, ballot=False):
+CHECK_LABEL = re.compile(r"^(?:核对结果|检查结果|(?:以下是|这是|here is the )?json(?:\s*(?:对象|object))?|result|answer)\s*[:：]\s*", re.I)
+
+
+def parse_reply(data, max_tokens=None, *, ballot=False, check=False):
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ReplyError("empty", "OpenRouter 未返回唯一可用的模型回复")
@@ -129,23 +144,34 @@ def parse_reply(data, max_tokens=None, *, ballot=False):
     if finish not in ("stop", None) or message.get("tool_calls") or message.get("function_call"):
         raise ReplyError("format", "模型没有正常结束文本回复，未采用结果")
     text = answer_text(message)
-    # Only ballots may have a short presentation label or an outer trailing comma.
-    # Never mine arbitrary prose for a vote, or repair a code/action payload.
+    # Only accept whole replies. Never extract an example from prose or repair an action.
     if ballot:
         text = BALLOT_LABEL.sub("", text, count=1)
+    elif check:
+        text = CHECK_LABEL.sub("", text, count=1)
     fenced = FENCE.fullmatch(text)
     if fenced:
         text = fenced.group(1).strip()
-    if ballot and text.startswith("{"):
+    if (ballot or check) and text.startswith("{"):
         text = re.sub(r",\s*}$", "}", text)
     try:
         obj = json.loads(text, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+        # A single transport wrapper is unambiguous. Never select among several checks.
+        if check and isinstance(obj, list) and len(obj) == 1:
+            obj = obj[0]
+        elif check and isinstance(obj, str) and obj.strip().startswith("{"):
+            obj = json.loads(obj, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
     except ReplyError:
         raise
     except (ValueError, RecursionError):
         raise ReplyError("format", "模型回复不是单个完整的 JSON 对象，未采用结果") from None
     if not isinstance(obj, dict):
         raise ReplyError("format", "模型回复的 JSON 顶层必须是单个对象")
+    if check:
+        conflict = obj.get("conflict")
+        if (set(obj) != {"conflict"} or not isinstance(conflict, str) or "\0" in conflict
+                or len(conflict) > 400 or (conflict and not conflict.strip())):
+            raise ReplyError("format", "核对回复须只有 conflict 字段，内容为冲突说明或空字符串")
     if ballot and isinstance(obj.get("choice"), str):
         value = obj["choice"].strip()
         obj["choice"] = value.lower() if value.lower() in ("yes", "no", "abstain", "reject") else value
@@ -216,7 +242,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class OpenRouter:
-    def __init__(self, key="", max_tokens=None, gate=None, json_models=frozenset()):
+    def __init__(self, key="", max_tokens=None, gate=None, json_models=frozenset(), schema_models=frozenset()):
         self.key = key
         self.constitution = ""
         self.command = None
@@ -225,6 +251,7 @@ class OpenRouter:
         self.stopped = threading.Event()
         self.report_limit = None
         self.json_models = json_models
+        self.schema_models = schema_models
 
     def request(self, path, body=None):
         if path not in ("chat/completions", "decisions") or not body:
@@ -280,6 +307,7 @@ class OpenRouter:
     def models(self):
         rows = self.request("models")["data"]
         self.json_models = json_capable(rows)
+        self.schema_models = json_capable(rows, "structured_outputs")
         return sorted({m["id"] for m in rows if m.get("id")})
 
     def chat(self, model, system, payload):
@@ -290,10 +318,14 @@ class OpenRouter:
         }
         if self.max_tokens is not None:
             body["max_tokens"] = self.max_tokens
-        if model in self.json_models:
+        check = payload.get("stage") == "check"
+        if check and model in self.schema_models:
+            body["response_format"] = CHECK_FORMAT
+            body["provider"] = {"require_parameters": True}
+        elif model in self.json_models:
             body["response_format"] = {"type": "json_object"}
         data = self.request("chat/completions", body)
-        return parse_reply(data, self.max_tokens, ballot="question" in payload or "candidates" in payload)
+        return parse_reply(data, self.max_tokens, check=check, ballot="question" in payload or "candidates" in payload)
 
     def generate(self, model, task, snapshot):
         return self.chat(model, *generation_prompt(task, snapshot))
