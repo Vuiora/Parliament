@@ -379,6 +379,21 @@ pre span { display: block; padding-inline: 10px; }
 .command-report .verbatim { color: #404963; max-height: 24em; overflow: auto; }
 .command-conflicts { background: #fff6ed; padding: 10px; border-radius: 9px; }
 .command-conflicts summary { color: #83430f; }
+.priority { gap: 10px; margin: 16px 0; border: 1px solid var(--line); padding: 16px; border-radius: 12px; }
+.priority h3,.priority p { margin: 0; }
+.priority small { line-height: 1.7; }
+.priority-table,.priority-orders { max-height: 340px; overflow: auto; }
+.priority-orders { margin-top: 8px; }
+.priority table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.priority th,.priority td { padding: 9px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.priority th { background: #f5f6fb; color: var(--muted); position: sticky; top: 0; }
+.priority td:nth-child(2),.priority th:nth-child(2) { text-align: left; white-space: normal; min-width: 110px; overflow-wrap: anywhere; }
+.priority td:first-child,.priority th:first-child { text-align: center; }
+.priority td svg { display: block; margin-top: 4px; fill: #aba0f3; }
+.priority .leading { background: #f1efff; color: #4a36b4; font-weight: 600; }
+.priority .leading svg { fill: var(--purple); }
+.priority summary { font-size: 13px; color: var(--purple); cursor: pointer; }
+.priority-orders div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; font-size: 13px; }
 .charter article { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; overflow-wrap: anywhere; }
 .charter textarea { min-height: 230px; line-height: 1.8; }
 .charter label { margin: 0; font-weight: 600; }

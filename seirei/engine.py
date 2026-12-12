@@ -12,6 +12,7 @@ from .constitution import Constitution
 from . import agent, factions, jev
 from .pricing import PriceSheet, has_weight, output_limit, require_weights, top_settings
 from .limits import RequestGate
+from .priority import Election
 from .project import Snapshot
 from .router import OpenRouter, ReplyError, command_mandate
 
@@ -154,10 +155,10 @@ class Job:
                 self.stopped.set()
                 self.info["state"] = "stopping"
 
-    def execute(self):
+    def execute(self, resume=None):
         provider = self.provider
         try:
-            self.process()
+            (resume or self.process)()
         except Exception as exc:
             with self.lock:
                 self.info.update(state="failed", error=describe(exc))
@@ -300,11 +301,13 @@ class Decision(Job):
 
 
 class Command(Decision):
-    """Only member-authored plans can be voted on. Execution needs a separate user order."""
+    """Only approved member-authored plans can compete for the execution mandate."""
 
     def __init__(self, task, context, provider):
         super().__init__(task, context, provider)
         self.command = {"phase": "checking", "checks": {}}
+        self.passed = {}
+        self.election = None
         self.info["command"] = self.command
         by_model = {row["model"]: row for row in self.rows}
         self.rows[:] = [by_model[m] for m in self.debate.order]
@@ -368,16 +371,48 @@ class Command(Decision):
                     return
                 if topic["challenged"] or topic["result"]["outcome"] != "yes":
                     continue
-                self.task["approvedPlan"] = plan
-                self.context["approvedPlan"] = plan
-                self.command.update(phase="approved", selected=plan["id"])
-                self.agent.info.update(state="approved", outcome="yes")
+                self.passed[plan["id"]] = (plan, seats)
+        with self.lock:
+            if not self.passed:
+                self.command.update(phase="unresolved")
+                self.agent.info.update(state="unresolved", error="没有提案满足否决阈值和双多数要求，未启动执行。")
+                self.info["state"] = "finished"
+                return
+            self.election = Election(self.debate, [plan for plan, _ in self.passed.values()], agent.weight)
+            self.command["ranking"] = self.election.info
+            self.command.pop("current", None)
+            self.command.pop("seats", None)
+        self.rank_plans()
+
+    def rank_plans(self):
+        with self.lock:
+            self.command["phase"] = "ranking"
+        self.election.collect(self.provider)
+        with self.lock:
+            if self.stopped.is_set():
+                return
+            result = self.election.info
+            if result["state"] != "selected":
+                self.command["phase"] = result["state"]
+                self.agent.info["state"] = result["state"]
+                self.info["state"] = "finished"
+                return
+            key = result["winner"]
+            plan, seats = self.passed[key]
+            self.task["approvedPlan"] = plan
+            self.context["approvedPlan"] = plan
+            self.command.update(phase="approved", selected=key, current=key, seats=seats)
+            self.agent.info.update(state="approved", outcome="yes")
+            if not self.task["autoExecute"]:
                 self.info.update(state="finished", userDecision="pending")
                 return
-        with self.lock:
-            self.command.update(phase="unresolved")
-            self.agent.info.update(state="unresolved", error="没有提案满足否决阈值和双多数要求，未启动执行。")
-            self.info["state"] = "finished"
+            if self.constitution.read()["revision"] != self.task["constitutionRevision"]:
+                raise ValueError("项目宪法已更新，未启动执行，请重新发出命令")
+            self.agent.begin()
+            self.command["phase"] = "executing"
+            if isinstance(self.provider, OpenRouter):
+                self.provider.max_tokens = self.agent.plan["maxTokens"]
+        self.execute_agent(self.provider, self.sandbox)
 
 
 class Run(Job):
@@ -799,13 +834,14 @@ class Workbench:
                         raise ValueError("请先确认通过后自动执行的范围、测试与模型调用")
                     task["agentGroups"] = jev.groups_for(task, data.get("agentGroups"))
                 if "agent" in task:
-                    task["autoExecute"] = not task.get("presidentMode") and not task.get("commandMode") and (
+                    task["autoExecute"] = not task.get("presidentMode") and (
                         data.get("autoExecute") is True or (demo and "jev" in task))
                 run = (Command if task.get("commandMode") else Decision)(task, context, provider)
                 if "agent" in task:
                     if "jev" not in task:
                         task["agentGroups"] = agent.roster(task["models"], data.get("agentGroups"), demo)
                     run.sandbox = self.sandbox
+                    run.constitution = self.constitution
                     run.agent = agent.Session(self.root, task, original)
                     run.info["execution"] = run.agent.info
             else:
@@ -819,6 +855,44 @@ class Workbench:
             threading.Thread(target=run.execute, daemon=True).start()
             return run.view()
 
+    def resume_ranking(self, run, data):
+        session = run.agent
+        stage = data.get("stage")
+        if stage == "command" and isinstance(run, Command):
+            election = run.election
+            status = run.command["phase"]
+            limit = run.task.get("maxTokens")
+        elif stage == "final":
+            election = session.election
+            status = session.info["state"]
+            limit = session.plan["maxTokens"]
+        else:
+            raise ValueError("请选择命令提案或代码终选的排名")
+        expected = "rankTie" if data["action"] == "chooseRank" else "needsRanks"
+        if not election or status != expected or election.info["state"] != expected:
+            raise ValueError("当前排名不需要此操作，请刷新核对")
+        if self.constitution.read()["revision"] != run.task["constitutionRevision"]:
+            raise ValueError("项目宪法已更新，请重新核对任务")
+        session.verify()
+        if not run.task["demo"] and not self.key and (expected == "needsRanks" or (
+                stage == "command" and run.task["autoExecute"])):
+            raise ValueError("请先配置 OpenRouter API 密钥")
+        if expected == "rankTie":
+            election.choose(data.get("choice"))
+        run.provider = Demo() if run.task["demo"] else self.client(limit)
+        run.configure(run.provider)
+        run.info["state"] = "running"
+        if stage == "command":
+            run.command["phase"] = "ranking"
+            resume = run.rank_plans
+        else:
+            session.info["state"] = "ranking"
+            def resume():
+                session.rank_options(run.provider, run.lock, run.stopped)
+                with run.lock:
+                    run.info["state"] = "finished"
+        threading.Thread(target=run.execute, args=(resume,), daemon=True).start()
+
     def agent_action(self, data):
         with self.lock:
             run = self.get(field(data.get("id"), 64, "原决议编号"))
@@ -831,7 +905,9 @@ class Workbench:
                     raise ValueError("原表决尚未完成或已中止")
                 session = run.agent
                 action = data.get("action")
-                if isinstance(run, Command) and action in ("exception", "dismiss", "recheck"):
+                if action in ("chooseRank", "retryRank"):
+                    self.resume_ranking(run, data)
+                elif isinstance(run, Command) and action in ("exception", "dismiss", "recheck"):
                     if run.info.get("userDecision") != "pending" or run.command["phase"] not in ("conflict", "approved"):
                         raise ValueError("该命令当前无需裁决")
                     if action == "dismiss":
@@ -861,6 +937,8 @@ class Workbench:
                         run.info["state"] = "running"
                         session.info["state"] = "pending"
                         run.provider = Demo() if run.task["demo"] else self.client(run.task.get("maxTokens"))
+                        if isinstance(run.provider, OpenRouter):
+                            run.provider.retry_checks = action == "recheck"
                         run.configure(run.provider)
                         threading.Thread(target=run.execute, daemon=True).start()
                 elif action == "rule":

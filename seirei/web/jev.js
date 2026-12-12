@@ -33,13 +33,15 @@ export function views({esc,btn,modelName,parties,weight}) {
     </article>`;
   }
 
-  function confirm(cfg,models,plan,{direct=false,advice=false,command=false,check=false}={}) {
+  function confirm(cfg,models,plan,{direct=false,advice=false,command=false,check=false,priority=false}={}) {
     const n=models.length;
-    const commandMax=n*((check?2:1)+n+requests(n,cfg));
     if (advice) plan=null;
+    const ranking=priority&&plan;
+    const commandMax=n*((check?2:1)+n+requests(n,cfg))+(ranking?2*n+requests(n,cfg,plan,true):0);
     return `<p><b>${mode(cfg)}</b> · 每 ${cfg.forkEvery} 次决定分支，否决率超过 ${cfg.vetoPercent}% ${advice?"由你决定":"仅淘汰本案，议会继续审议其余候选"}。每题最多 ${cfg.maxBattles} 场辩论，全院共享发言，按最后一轮计票。</p>
       ${cfg.mode==="native"?"<p>每席的材料、目标和对话会经 OpenRouter 发送给 TypeSafe Jev 判断，按席计费。各席原模型负责发言与执行。</p>":""}
-      ${command?`<p class="warning">${n} 席各提一案。${check?"另有每席一次冲突核对，发现问题会暂停。":""}每案全体发言、投票，必要时辩论复投。最多 ${commandMax} 次请求，不含限流重试和后续执行。</p>`:`<p class="warning">${direct?"首步执行":"首轮判断"} ${models.length} 次。含发言、复投${plan?"、执行与逐案终选":""}，最多 ${requests(models.length,cfg,plan,direct)} 次请求，不含限流重试。请留意多轮费用。</p>`}`;
+      ${ranking?`<p>${command?"提案和代码终选分别":"代码终选"}对全部通过方案排序。各席原模型独立给出完整排名，每轮最多 ${n} 次请求。超过全院半数有效才按票权计分，同分先比较首选票权，仍并列第一由你裁决。</p>`:""}
+      ${command?`<p class="warning">${n} 席各提一案。${check?"另有每席一次冲突核对，发现问题会暂停。":""}每案全体发言、投票，必要时辩论复投。${ranking?"含执行、终选和两轮排名，":""}最多 ${commandMax} 次请求，不含限流重试${ranking?"和手动补征":"和后续执行"}。</p>`:`<p class="warning">${direct?"首步执行":"首轮判断"} ${models.length} 次。含发言、复投${plan?"、执行与逐案终选":""}${ranking?"、排名":""}，最多 ${requests(n,cfg,plan,direct)+(ranking?n:0)} 次请求，不含限流重试和手动补征。请留意多轮费用。</p>`}`;
   }
 
   function result(run) {

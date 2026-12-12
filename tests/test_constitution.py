@@ -137,7 +137,10 @@ class ConstitutionTests(unittest.TestCase):
         def answer(_, body):
             calls.append(body["messages"][0]["content"])
             payload = json.loads(body["messages"][1]["content"])
-            if "decision" in payload:
+            if payload.get("stage") == "rank":
+                self.assertTrue(payload["context"]["userAuthorized"])
+                obj = {"order": ["P1"]}
+            elif "decision" in payload:
                 obj = {"choice": "通过"}
             else:
                 obj = {"action": "write", "summary": "新增", "files": [{"path": "check.py", "content": "pass"}]}
@@ -147,7 +150,7 @@ class ConstitutionTests(unittest.TestCase):
             result = self.done(self.app.agent_action(action))
         self.assertEqual(result["userDecision"], "continue")
         self.assertEqual(result["execution"]["state"], "preview", result["execution"].get("error"))
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 9)
         self.assertTrue(all(original["text"] in prompt for prompt in calls))
         self.assertEqual(self.sandbox.run.call_count, 3)
         self.assertFalse((self.root / "check.py").exists())
@@ -160,6 +163,8 @@ class ConstitutionTests(unittest.TestCase):
         data = self.request | {"agent": {"folder": "."}, "autoExecute": True, "jev": {"vetoPercent": 30}}
 
         def answer(model, system, payload):
+            if payload.get("stage") == "rank":
+                return {"order": ["P3", "P2"]}
             if "stage" in payload:
                 return {"text": "缺少测试"}
             return {"action": "write", "summary": model, "files": [{"path": "a.txt", "content": model}]}
@@ -171,8 +176,8 @@ class ConstitutionTests(unittest.TestCase):
                 patch.object(OpenRouter, "chat", side_effect=answer):
             result = self.done(self.app.start(data))
         self.assertTrue(result["task"]["directExecution"])
-        self.assertEqual([t["id"] for t in result["jev"]["topics"]], ["P1", "P3"])
-        self.assertEqual(votes.call_count, 6)
+        self.assertEqual([t["id"] for t in result["jev"]["topics"]], ["P1", "P3", "P2"])
+        self.assertEqual(votes.call_count, 9)
         self.assertNotIn("veto", result)
         info = result["execution"]
         self.assertEqual(info["state"], "preview")

@@ -27,7 +27,7 @@ export function validate(plan) {
 
 export const labels={conflict:"待确认本次例外",advisory:"咨询完成，待你决定",dismissed:"用户已停止",pending:"待表决",approved:"已通过，待执行",rejected:"未通过",absent:"无有效票",challenged:"已质疑，待修订",
   disputed:"授权待裁决",running:"议员执行中",failed:"执行失败",cancelled:"执行已停止",
-  selecting:"全院终选中",declined:"终选否决",unresolved:"终选未选出方案",split:"终选待裁决",
+  ranking:"正在汇总全院排名",needsRanks:"等待补征排名",rankTie:"第一名待裁决",selecting:"全院终选中",declined:"终选否决",unresolved:"终选未选出方案",split:"终选待裁决",
   preview:"待确认写入",applied:"已写入",reported:"只读分析完成"};
 
 const progress={waiting:"排队中",running:"执行中",testing:"测试中",failed:"未入选",eligible:"合格",cancelled:"已停止"};
@@ -136,7 +136,7 @@ export function views({esc,btn,icon,parties={}}) {
       <p class="small">选择议员查看执行记录和方案。${count&&eligible>count?"相同结果共用一个方案编号，票数只计算一次。":""}${!plan.checks.length?"未指定测试。":""}</p>
       ${f?`<div class="agent-tally">
         <b>全院终选 · ${f.polls?`逐案表决 · 已审议 ${Object.keys(f.polls).length} / ${count}`:scores?`有效票 ${f.valid} / ${members.length}`:`已返回 ${f.rows.filter(v=>["voted","error"].includes(v.state)).length} / ${members.length}`}</b>
-        <p>${f.polls&&!picked?"按倡议者权重依次表决，首个获得双多数通过的方案进入预览。":x.state==="split"?"没有选项同时获得全院及派系过半支持。请裁决或修订复议。":x.state==="declined"?"全部否决，本轮不写入。":
+        <p>${f.ranking?"按全院加权排名选取最高优先级方案。":f.polls&&!picked?"按倡议者权重依次表决，超过否决阈值的方案停止。":x.state==="split"?"没有选项同时获得全院及派系过半支持。请裁决或修订复议。":x.state==="declined"?"全部否决，本轮不写入。":
           picked?`${f.ruling?"主席裁决":"双多数通过"} · 采纳 ${esc(x.selected)}`:"全院权重和支持派系数须分别过半。弃权和无效票不计入。"}</p>
         ${f.ruling?`<p>裁决理由 · ${esc(f.ruling.reason)}</p>`:""}
         ${f.excerpt?'<p class="contested">部分候选过长，议员收到带标记的节选。请在下方核对本地完整结果。</p>':""}
@@ -182,7 +182,7 @@ export function views({esc,btn,icon,parties={}}) {
       ${apply?`<p>仅写入已采纳的 ${esc(x.selected)}。写入前会复查授权文件是否发生变化。</p>
         <pre>${esc(x.paths.map(path=>((x.folderFiles||a.files).includes(path)?"修改  ":"新建  ")+path).join("\n"))}</pre>${difference(x.diff)}`:
         `<details ${seats<=6?"open":""}><summary>执行与终选名单 · ${seats} 席</summary><pre>${esc(task.models.join("\n"))}</pre></details>
-        <p class="${task.allModels?"warning":""}">${task.demo?"离线示例不调用线上模型。":task.jev?`本次最多 ${seats*a.steps} 次执行请求。终选将逐案表决，发言和复投另计，每案最多 ${task.jev.maxBattles} 场辩论。`:`本次新增最多 ${seats*a.steps} 次执行和 ${seats} 次终选请求，共 ${requests} 次。计入限流重试最多尝试 ${requests*3} 次，费用另计。`}</p>
+        <p class="${task.allModels?"warning":""}">${task.demo?"离线示例不调用线上模型。":task.jev?`本次最多 ${seats*a.steps} 次执行请求。终选将逐案表决，发言、复投和排名另计，每案最多 ${task.jev.maxBattles} 场辩论。`:`本次新增最多 ${seats*a.steps} 次执行和 ${seats} 次终选请求，共 ${requests} 次。计入限流重试最多尝试 ${requests*3} 次，费用另计。`}</p>
         <p>${task.constitution?"本次也会发送项目宪法全文。":""}每位议员可按需读取授权文件正文。全院将收到匿名候选差异或报告及测试通过情况。超长候选会标注节选。测试日志和仅测试文件留在本地。</p>
         <p>所有改动只保存在独立副本中。终选通过后仍需你确认写入。</p>`}
       <div class="actions">${btn("close","取消","outline")}${btn(apply?"agentWrite":"agentExecute",

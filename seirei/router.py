@@ -69,6 +69,21 @@ CHECK_FORMAT = {
         },
     },
 }
+RANK_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "priority_ranking", "strict": True,
+        "schema": {
+            "type": "object", "additionalProperties": False, "required": ["order"],
+            "properties": {"order": {"type": "array", "items": {"type": "string"}}},
+        },
+    },
+}
+CHECK_REPORT = {
+    "name": "report_constitution_check",
+    "description": "仅报告本次宪法核对的结论，conflict 为具体冲突说明，无冲突时填空字符串。",
+    "parameters": CHECK_FORMAT["json_schema"]["schema"],
+}
 
 
 def unique_fields(pairs):
@@ -125,7 +140,23 @@ BALLOT_LABEL = re.compile(
 CHECK_LABEL = re.compile(r"^(?:核对结果|检查结果|(?:以下是|这是|here is the )?json(?:\s*(?:对象|object))?|result|answer)\s*[:：]\s*", re.I)
 
 
-def parse_reply(data, max_tokens=None, *, ballot=False, check=False):
+def check_report_text(message, finish):
+    """Read a single named result as data. No functions are dispatched."""
+    if message.get("refusal"):
+        raise ReplyError("refused", "模型拒绝宪法核对")
+    calls = message.get("tool_calls")
+    if (finish != "tool_calls" or message.get("function_call") or message.get("content") not in (None, "")
+            or not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)):
+        raise ReplyError("format", "模型未返回唯一的宪法核对报告")
+    call = calls[0]
+    report = call.get("function")
+    if (call.get("type") != "function" or not isinstance(report, dict)
+            or report.get("name") != CHECK_REPORT["name"] or not isinstance(report.get("arguments"), str)):
+        raise ReplyError("format", "宪法核对报告的名称或参数无效")
+    return report["arguments"]
+
+
+def parse_reply(data, max_tokens=None, *, ballot=False, check=False, report=False):
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ReplyError("empty", "OpenRouter 未返回唯一可用的模型回复")
@@ -141,31 +172,37 @@ def parse_reply(data, max_tokens=None, *, ballot=False, check=False):
     message = choice.get("message")
     if not isinstance(message, dict):
         raise ReplyError("empty", "模型回复缺少消息正文")
-    if finish not in ("stop", None) or message.get("tool_calls") or message.get("function_call"):
-        raise ReplyError("format", "模型没有正常结束文本回复，未采用结果")
-    text = answer_text(message)
-    # Only accept whole replies. Never extract an example from prose or repair an action.
-    if ballot:
-        text = BALLOT_LABEL.sub("", text, count=1)
-    elif check:
-        text = CHECK_LABEL.sub("", text, count=1)
-    fenced = FENCE.fullmatch(text)
-    if fenced:
-        text = fenced.group(1).strip()
-    if (ballot or check) and text.startswith("{"):
-        text = re.sub(r",\s*}$", "}", text)
+    if check and report:
+        text = check_report_text(message, finish)
+    else:
+        if finish not in ("stop", None) or message.get("tool_calls") or message.get("function_call"):
+            raise ReplyError("format", "模型没有正常结束文本回复，未采用结果")
+        text = answer_text(message)
+        # Only accept whole replies. Never extract an example from prose or repair an action.
+        if ballot:
+            text = BALLOT_LABEL.sub("", text, count=1)
+        elif check:
+            text = CHECK_LABEL.sub("", text, count=1)
+        fenced = FENCE.fullmatch(text)
+        if fenced:
+            text = fenced.group(1).strip()
+        if (ballot or check) and text.startswith("{"):
+            text = re.sub(r",\s*}$", "}", text)
     try:
         obj = json.loads(text, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
         # A single transport wrapper is unambiguous. Never select among several checks.
-        if check and isinstance(obj, list) and len(obj) == 1:
+        if check and not report and isinstance(obj, list) and len(obj) == 1:
             obj = obj[0]
-        elif check and isinstance(obj, str) and obj.strip().startswith("{"):
+        elif check and not report and isinstance(obj, str) and obj.strip().startswith("{"):
             obj = json.loads(obj, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
     except ReplyError:
         raise
     except (ValueError, RecursionError):
         raise ReplyError("format", "模型回复不是单个完整的 JSON 对象，未采用结果") from None
     if not isinstance(obj, dict):
+        if check:
+            kind = {str: "字符串", list: "数组", bool: "布尔值", int: "数字", float: "数字", type(None): "null"}
+            raise ReplyError("format", f"核对结果为{kind[type(obj)]}，缺少明确的 conflict 字段，未判定是否冲突")
         raise ReplyError("format", "模型回复的 JSON 顶层必须是单个对象")
     if check:
         conflict = obj.get("conflict")
@@ -252,6 +289,7 @@ class OpenRouter:
         self.report_limit = None
         self.json_models = json_models
         self.schema_models = schema_models
+        self.retry_checks = False
 
     def request(self, path, body=None):
         if path not in ("chat/completions", "decisions") or not body:
@@ -278,7 +316,8 @@ class OpenRouter:
         try:
             with build_opener(NoRedirect).open(request, timeout=120 if body else 15) as response:
                 raw = response.read(2_000_000 if body else 12_000_000)
-                data = json.loads(raw, object_pairs_hook=unique_fields if path == "decisions" else None)
+                strict = path == "decisions" or (body and "tool_choice" in body)
+                data = json.loads(raw, object_pairs_hook=unique_fields if strict else None)
         except HTTPError as exc:
             if exc.code == 429:
                 try:
@@ -311,6 +350,17 @@ class OpenRouter:
         return sorted({m["id"] for m in rows if m.get("id")})
 
     def chat(self, model, system, payload):
+        check = payload.get("stage") == "check"
+        # Qwen3.5 Flash on Alibaba supports JSON Object in non-thinking mode.
+        # The aggregate catalog can also advertise JSON Schema for this endpoint.
+        ranking = payload.get("stage") == "rank"
+        qwen = model.partition(":")[0] in {"qwen/qwen3.5-flash", "qwen/qwen3.5-flash-02-23"}
+        qwen_check = check and qwen
+        report = qwen_check and self.retry_checks
+        if report:
+            system += "\n请仅通过 report_constitution_check 提交上述 JSON 对象一次，不附加正文。"
+        elif qwen_check:
+            system += '\n无冲突也需输出完整对象 {"conflict":""}，不能单独输出空字符串、null 或 false。'
         body = {
             "model": model,
             "messages": chat_messages(with_constitution(system, self.constitution, self.command), payload),
@@ -318,14 +368,22 @@ class OpenRouter:
         }
         if self.max_tokens is not None:
             body["max_tokens"] = self.max_tokens
-        check = payload.get("stage") == "check"
-        if check and model in self.schema_models:
-            body["response_format"] = CHECK_FORMAT
+        if qwen_check or (ranking and qwen):
+            body["reasoning"] = {"enabled": False}
+            body["provider"] = {"require_parameters": True}
+            if report:
+                body["tools"] = [{"type": "function", "function": CHECK_REPORT}]
+                body["tool_choice"] = {"type": "function", "function": {"name": CHECK_REPORT["name"]}}
+            else:
+                body["response_format"] = {"type": "json_object"}
+        elif (check or ranking) and model in self.schema_models:
+            body["response_format"] = CHECK_FORMAT if check else RANK_FORMAT
             body["provider"] = {"require_parameters": True}
         elif model in self.json_models:
             body["response_format"] = {"type": "json_object"}
         data = self.request("chat/completions", body)
-        return parse_reply(data, self.max_tokens, check=check, ballot="question" in payload or "candidates" in payload)
+        return parse_reply(data, self.max_tokens, check=check, report=report,
+                           ballot="question" in payload or "candidates" in payload)
 
     def generate(self, model, task, snapshot):
         return self.chat(model, *generation_prompt(task, snapshot))

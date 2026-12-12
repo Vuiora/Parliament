@@ -64,6 +64,13 @@ class Demo:
         return self.decide(model, state["question"], state["context"])["choice"]
 
     def chat(self, model, system, payload):
+        if payload["stage"] == "rank":
+            order = sorted(c["id"] for c in payload["options"])
+            if model == "demo/cobalt":
+                order.reverse()
+            elif model == "demo/amber" and len(order) > 2:
+                order[1], order[2] = order[2], order[1]
+            return {"order": order}
         if payload["stage"] == "check":
             return {"conflict": "离线演示无法判断自定义宪法，请手动核对本次任务与宪法是否冲突。"}
         stage, state = payload["stage"], payload["state"]
