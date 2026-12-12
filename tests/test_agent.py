@@ -55,7 +55,14 @@ class AgentTest(unittest.TestCase):
             time.sleep(.005)
         return job.view()
 
+    def proposal_source(self):
+        with patch.object(OpenRouter, "propose", return_value={"title": "主题", "content": "实际提案"}):
+            prior = self.wait(self.app.start({"kind": "proposals", "prompt": "议题", "models": ["author/a"]})["id"])
+        return {"id": prior["id"], "model": "author/a", "type": "proposal"}
+
     def vote(self, votes=None, **data):
+        if votes and "source" not in data:
+            data["source"] = self.proposal_source()
         votes = votes or {}
         def decide(model, question, context):
             self.assertIn("agent", context)
@@ -222,9 +229,7 @@ class AgentTest(unittest.TestCase):
             self.assertNotIn("previewId", failed)
 
     def test_agent_from_existing_proposal_uses_original_text(self):
-        with patch.object(OpenRouter, "propose", return_value={"title": "主题", "content": "实际提案"}):
-            prior = self.wait(self.app.start({"kind": "proposals", "prompt": "议题", "models": ["author/a"]})["id"])
-        source = {"id": prior["id"], "model": "author/a", "type": "proposal"}
+        source = self.proposal_source()
         run = self.vote(source=source, statement={"content": "伪造的正文"})
         view, calls = self.execute(run, READ, WRITE)
         self.assertEqual(view["state"], "preview")
@@ -557,7 +562,7 @@ class AgentTest(unittest.TestCase):
         run = self.vote(agentGroups={"vote/a": "build", "vote/b": "build", "vote/c": "lean"})
         view, _ = self.contest(run, {"vote/a": "P1", "vote/b": "P1", "vote/c": "P3"})
         self.assertEqual(view["state"], "split")
-        self.assertEqual(view["outcome"], "yes")
+        self.assertEqual(view["outcome"], "direct")
         self.assertEqual(view["final"]["outcome"], "disputed")
         for op, fields in [("apply", {"previewId": "x"}), ("start", {}),
                            ("rule", {"choice": "yes", "reason": "x"}),
@@ -664,7 +669,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(view["state"], "split")
         denied = self.action(run, "resolve", choice="reject", reason="需补充测试")["execution"]
         self.assertEqual(denied["state"], "declined")
-        self.assertEqual(denied["outcome"], "yes")
+        self.assertEqual(denied["outcome"], "direct")
         self.assertNotIn("previewId", denied)
         self.assertEqual(denied["final"]["rows"], view["final"]["rows"])
 

@@ -14,7 +14,7 @@ from seirei.router import OpenRouter
 
 
 NOW = datetime(2026, 12, 12, 23, 30, tzinfo=timezone.utc)
-MOTION = {"kind": "decision", "prompt": "是否通过本方案？", "topK": 2, "maxTokens": 512}
+MOTION = {"kind": "decision", "presidentMode": True, "prompt": "是否通过本方案？", "topK": 2, "maxTokens": 512}
 
 
 def model(name, prompt="0", completion="0", **extra):

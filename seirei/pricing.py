@@ -11,7 +11,7 @@ from functools import cache
 from pathlib import Path
 
 from .router import (JEV_MODEL, OpenRouter, binary_prompt, chat_messages, decision_prompt,
-                     generation_prompt, json_capable, proposal_prompt)
+                     generation_prompt, json_capable, proposal_prompt, with_constitution)
 
 
 PRICE_TTL = 300
@@ -142,20 +142,25 @@ def model_estimate(model, tokens, limit, now):
 
 def quote(models, task, context, now):
     options = task.get("jev")
-    if options:
-        from .jev import QUESTION
+    direct = task.get("directExecution")
+    if direct:
+        from .agent import opening_prompt
+        args = opening_prompt(task, context)
+    elif options:
+        from .jev import ADVICE, QUESTION
         args = binary_prompt({"question": task["prompt"], "context": context, "topic": "motion",
                               "candidate": None, "history": [], "branch": 0, "broadcasts": [],
-                              "goal": "按本席决策目标、任务背景及验收要求独立评估。"}, QUESTION)
+                              "goal": "按本席决策目标、任务背景及验收要求独立评估。"},
+                             ADVICE if task.get("presidentMode") else QUESTION)
     elif task.get("kind") == "decision":
         args = decision_prompt(task["prompt"], context)
     elif task.get("kind") == "proposals":
         args = proposal_prompt(task)
     else:
         args = generation_prompt(task, context)
-    messages = chat_messages(*args)
+    messages = chat_messages(with_constitution(args[0], task.get("constitution")), args[1])
     tokens = token_estimate(messages)
-    limit, k = task["maxTokens"], task["topK"]
+    limit, k = (task["agent"]["maxTokens"] if direct else task["maxTokens"]), task["topK"]
     mode = task.get("topKMode", "price")
     council = task.get("kind") in ("decision", "proposals")
     scores = arena_scores() if mode == "performance" or council else None
@@ -211,7 +216,9 @@ def quote(models, task, context, now):
     totals = {key: str(sum(Decimal(row[key]) for row in rows))
               for key in ("input", "output", "request", "total")}
     scope = {}
-    if options:
+    if direct:
+        scope["directExecution"] = True
+    elif options:
         scope["jev"] = options["mode"]
         if options["mode"] == "native":
             native = next((m for m in models if m.get("id") == JEV_MODEL), None)
@@ -223,6 +230,7 @@ def quote(models, task, context, now):
                 except (KeyError, ValueError, TypeError, InvalidOperation):
                     pass
     fingerprint = json.dumps([messages, mode, k, list(extras), limit, task["paidOnly"], rows, scope,
+                              task.get("presidentMode"), task["maxTokens"],
                               {key: value for key, value in (options or {}).items() if key != "goals"}],
                              sort_keys=True).encode()
     return {"quoteId": hashlib.sha256(fingerprint).hexdigest(), "currency": "USD",

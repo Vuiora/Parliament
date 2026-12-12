@@ -66,7 +66,7 @@ class CouncilTest(unittest.TestCase):
     def test_full_roster_confirms_only_rated_models_without_changing_code_catalog(self):
         models = list(arena_scores())[:3]
         self.app.catalog = tuple([models[0], "example/unrated", *models[1:]])
-        data = {"kind": "decision", "prompt": "测试", "models": models, "confirmedCount": 3, "allModels": True}
+        data = {"kind": "decision", "presidentMode": True, "prompt": "测试", "models": models, "confirmedCount": 3, "allModels": True}
         with self.assertRaises(ValueError):
             self.app.start(data | {"models": list(self.app.catalog), "confirmedCount": 4})
         with patch.object(OpenRouter, "decide", return_value={"choice": "yes"}) as call:
@@ -85,7 +85,7 @@ class CouncilTest(unittest.TestCase):
         self.assertFalse(has_weight("~openai/gpt-astra-latest"))
         with patch.dict(arena_scores(), {"anthropic/claude-fable-future": 1550}):
             self.assertEqual(agent.weight(astra), 200)
-        data = {"kind": "decision", "prompt": "评估改动", "models": [astra], "jev": {},
+        data = {"kind": "decision", "presidentMode": True, "prompt": "评估改动", "models": [astra], "jev": {},
                 "agentGroups": {astra: "build"}}
         self.app.catalog = (astra, astra + ":batch", "example/unrated")
         with patch.object(OpenRouter, "judge", return_value="yes") as judge:
@@ -121,7 +121,7 @@ class CouncilTest(unittest.TestCase):
         model = "test/temporary"
         with patch.dict(arena_scores(), {model: 1300}), \
                 patch.object(OpenRouter, "decide", side_effect=ValueError("OpenRouter HTTP 429")):
-            job = self.complete({"kind": "decision", "prompt": "测试", "models": [model]})
+            job = self.complete({"kind": "decision", "presidentMode": True, "prompt": "测试", "models": [model]})
         with self.assertRaisesRegex(ValueError, "未设议会权重"):
             self.app.start({"retryOf": job.id, "models": [model]})
 
@@ -129,7 +129,7 @@ class CouncilTest(unittest.TestCase):
         self.enterContext(patch.dict(arena_scores(), dict.fromkeys(self.models, 1300)))
         def respond(model, question, context):
             self.assertEqual(question, "是否开启？")
-            self.assertEqual(context, {"background": "背景"})
+            self.assertEqual(context, {"background": "背景", "advisory": True})
             index = self.models.index(model)
             if index == 0:
                 return {"choice": "no", "reason": "风险过高"}
@@ -142,7 +142,7 @@ class CouncilTest(unittest.TestCase):
             return {"choice": "yes", "reason": "同意"}
 
         with patch.object(OpenRouter, "decide", side_effect=respond) as call:
-            job = self.complete(self.full | {"kind": "decision", "prompt": "是否开启？", "criteria": "背景"})
+            job = self.complete(self.full | {"kind": "decision", "presidentMode": True, "prompt": "是否开启？", "criteria": "背景"})
         self.assertEqual(call.call_count, 466)
         self.assertEqual({args.args[0] for args in call.call_args_list}, set(self.models))
         self.assertEqual(job.view()["state"], "finished")
@@ -200,7 +200,7 @@ class CouncilTest(unittest.TestCase):
 
     def test_simulated_motion_and_source(self):
         self.app.key = ""
-        sample = self.complete({"kind":"decision","demo":True})
+        sample = self.complete({"kind":"decision", "presidentMode": True,"demo":True})
         self.assertEqual(Counter(r["state"] for r in sample.rows), {"yes":57, "no":29, "abstain":4})
         code = self.complete(OPTIONS)
         job = self.complete({"kind":"decision", "demo":True, "models":OPTIONS["models"],

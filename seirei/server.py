@@ -15,6 +15,7 @@ STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascri
           "/council.js": ("council.js", "text/javascript"),
           "/agent.js": ("agent.js", "text/javascript"),
           "/jev.js": ("jev.js", "text/javascript"),
+          "/authority.js": ("authority.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 
 
@@ -60,7 +61,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "files": files, "image": app.sandbox.image,
                                         "agent": True, "councilAgent": True, "autoCreate": True, "folders": folders,
                                         "folderAccess": True, "weightedOnly": True, "jev": DEFAULTS,
-                                        "assignedWeights": True,
+                                        "assignedWeights": True, "constitution": app.constitution.read(),
                                         "timeout": app.sandbox.timeout, "key": bool(app.key),
                                         "demo": OPTIONS if app.allow_demo else None,
                                         "history": app.history(), "writeHeader": WRITE_HEADER,
@@ -69,6 +70,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "exampleMotion": MOTION, "exampleSeats": SEATS})
             if path == "/api/docker":
                 return self.reply(200, {"digest": app.sandbox.check()})
+            if path == "/api/constitution":
+                return self.reply(200, app.constitution.read())
             if path == "/api/models":
                 return self.reply(200, {"models": app.models()})
             if path == "/api/runs":
@@ -85,6 +88,10 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("需要 JSON 对象")
+            if path == "/api/constitution":
+                return self.reply(200, app.save_constitution(data))
+            if path == "/api/advice":
+                return self.reply(200, app.advice_action(data))
             if path == "/api/key":
                 key = field(data.get("key"), 512, "API 密钥", optional=True)
                 if key and (not key.isascii() or not key.isprintable() or " " in key):

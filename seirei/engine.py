@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from .demo import Demo, MOTION, OPTIONS, SEATS, SOLUTIONS, TOPIC
+from .constitution import Constitution
 from . import agent, factions, jev
 from .pricing import PriceSheet, has_weight, require_weights, top_settings
 from .limits import RequestGate
@@ -103,6 +104,7 @@ class Job:
             "task": task, "state": "running", "rows": self.rows, "recommended": None, "deployed": None,
         }
         if isinstance(provider, OpenRouter):
+            provider.constitution = task.get("constitution", "")
             provider.stopped = self.stopped
             provider.report_limit = self.report_limit
 
@@ -121,6 +123,9 @@ class Job:
                     "kind": self.task.get("kind", "code"), "allModels": self.task.get("allModels", False),
                     "topK": self.task.get("topK"), "topKMode": self.task.get("topKMode"),
                     "agentState": self.info.get("execution", {}).get("state"),
+                    "userDecision": self.info.get("userDecision"),
+                    "presidentMode": self.task.get("presidentMode", False),
+                    "directExecution": self.task.get("directExecution", False),
                 }
             if (self.task.get("allModels") or len(self.rows) > PANEL_SIZE) and "ballots" in self.info:
                 # Never re-send hundreds of diffs and test logs on every progress poll.
@@ -205,6 +210,9 @@ class Decision(Job):
         if "jev" in task:
             self.debate = jev.Debate(task, context, self.lock, self.stopped, failure)
             self.info["jev"] = self.debate.info
+        if task.get("directExecution"):
+            for row in self.rows:
+                row["state"] = "assigned"
 
     def view(self, short=False, focus=None):
         if short or not self.agent:
@@ -230,31 +238,41 @@ class Decision(Job):
                 row.update(state="error", **failure(exc))
 
     def process(self):
-        if self.debate:
-            topic = self.debate.run(self.provider, self.rows)
-            with self.lock:
-                if self.stopped.is_set():
-                    return
-                if self.agent:
-                    if topic["challenged"]:
-                        self.agent.info.update(outcome="challenged", state="challenged")
-                    else:
-                        self.agent.decide(self.rows)
-                if not self.agent or self.agent.info["state"] != "approved":
-                    self.info["state"] = "finished"
-                    return
-                self.agent.begin()
-                if isinstance(self.provider, OpenRouter):
-                    self.provider.max_tokens = self.agent.plan["maxTokens"]
-            self.execute_agent(self.provider, self.sandbox)
-            return
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(self.cast, self.rows))
+        direct = self.task.get("directExecution")
+        advisory = self.task.get("presidentMode")
+        if direct:
+            if self.debate:
+                self.debate.phase("execution")
+        elif self.debate:
+            self.debate.run(self.provider, self.rows)
+        else:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                list(pool.map(self.cast, self.rows))
         with self.lock:
-            if not self.stopped.is_set():
-                if self.agent:
+            if self.stopped.is_set():
+                return
+            if not direct:
+                threshold = self.task.get("jev", jev.DEFAULTS)["vetoPercent"]
+                self.info["veto"] = jev.veto(self.rows, threshold)
+            if advisory:
+                self.info["userDecision"] = "pending"
+            if self.agent:
+                if direct:
+                    self.agent.info.update(outcome="direct", state="approved")
+                elif advisory:
+                    self.agent.info.update(outcome=agent.outcome(self.rows, self.task["agentGroups"]),
+                                           state="advisory")
+                elif self.info["veto"]["challenged"]:
+                    self.agent.info.update(outcome="challenged", state="challenged" if self.debate else "rejected")
+                else:
                     self.agent.decide(self.rows)
+            if not (self.agent and self.task.get("autoExecute") and self.agent.info["state"] == "approved"):
                 self.info["state"] = "finished"
+                return
+            self.agent.begin()
+            if isinstance(self.provider, OpenRouter):
+                self.provider.max_tokens = self.agent.plan["maxTokens"]
+        self.execute_agent(self.provider, self.sandbox)
 
     def execute_agent(self, provider, sandbox):
         try:
@@ -372,8 +390,9 @@ class Run(Job):
 
 
 class Workbench:
-    def __init__(self, root, sandbox, key="", allow_demo=False):
+    def __init__(self, root, sandbox, key="", allow_demo=False, *, constitution_db=None):
         self.root = root
+        self.constitution = Constitution(root, constitution_db)
         self.sandbox = sandbox
         self.key = key
         self.allow_demo = allow_demo
@@ -411,6 +430,33 @@ class Workbench:
     def history(self):
         with self.lock:
             return [run.view(short=True) for run in reversed(self.runs.values())]
+
+    def save_constitution(self, data):
+        if data.get("confirm") is not True:
+            raise ValueError("请确认保存项目宪法")
+        text = field(data.get("text"), 8000, "项目宪法", optional=data.get("clear") is True)
+        if data.get("clear") is True and text:
+            raise ValueError("清空宪法时不能同时提交新内容")
+        with self.lock:
+            return self.constitution.write(text, data.get("revision"))
+
+    def advice_action(self, data):
+        """Only the user can enact a proposed requirement or dismiss an advisory vote."""
+        with self.lock:
+            run = self.get(field(data.get("id"), 64, "咨询编号"))
+            with run.lock:
+                if (data.get("confirm") is not True or not run.task.get("presidentMode")
+                        or run.info["state"] != "finished" or run.info.get("userDecision") != "pending"):
+                    raise ValueError("请确认尚未处理的总统模式咨询")
+                if data.get("choice") == "dismiss":
+                    if run.agent:
+                        run.agent.info["state"] = "dismissed"
+                elif data.get("choice") == "adopt" and not run.agent and not run.task["demo"]:
+                    self.constitution.write(run.task["prompt"], run.task["constitutionRevision"])
+                else:
+                    raise ValueError("请确认需要采用的需求或放弃本次建议")
+                run.info["userDecision"] = data["choice"]
+                return run.view()
 
     def statement_task(self, data, source, chosen):
         """Resolve the actual text locally. Never trust client-supplied quotations."""
@@ -480,10 +526,31 @@ class Workbench:
                 task["prompt"] = "是否采用该代码方案完成以下任务？\n" + run.task["prompt"]
                 context = {"criteria": run.task["criteria"], "diff": row["diff"],
                            "tests": [{"name": t["name"], "passed": t["passed"]} for t in row["tests"]]}
+                if data.get("criteria"):
+                    task["criteria"] = field(data["criteria"], 4000, "复议补充要求")
+                    context["reviewCriteria"] = task["criteria"]
         return task | {"kind": "decision"}, context
 
     def prepare(self, data):
         task, context = self._prepare(data)
+        president = data.get("presidentMode", False)
+        if type(president) is not bool:
+            raise ValueError("总统模式必须明确开启或关闭")
+        is_user = task.get("kind") == "decision" and "source" not in task
+        if president and not is_user:
+            raise ValueError("总统模式只能咨询用户需求，不能用于模型方案")
+        if is_user:
+            if not president and "agent" not in task:
+                raise ValueError("用户需求默认保存为项目宪法。只有开启总统模式才可交议会咨询")
+            task["presidentMode"] = president
+            task["directExecution"] = not president
+            if president:
+                context["advisory"] = True
+        current = self.constitution.read()
+        if data.get("constitutionRevision", current["revision"]) != current["revision"]:
+            raise ValueError("项目宪法已更新，请重新载入并核对需求")
+        task["constitutionRevision"] = current["revision"]
+        task["constitution"] = current["text"]
         if "jev" in data:
             if task.get("kind") != "decision":
                 raise ValueError("Jev 仅用于议会表决")
@@ -550,11 +617,17 @@ class Workbench:
             raise ValueError("请填写 Top K 模型数量")
         task, context = self.prepare(data)
         if "agent" in task:
-            agent.snapshot(self.root, task["agent"])
+            snapshot = agent.snapshot(self.root, task["agent"])
+            if task.get("directExecution"):
+                context = snapshot
         return self.prices.estimate(task, context)
 
     def prepare_retry(self, data):
         previous = self.get(field(data.get("retryOf"), 64, "原任务编号"))
+        if previous.task.get("constitutionRevision") != self.constitution.read()["revision"]:
+            raise ValueError("项目宪法已更新，请重新发起任务")
+        if previous.task.get("presidentMode") and previous.info.get("userDecision") != "pending":
+            raise ValueError("这次咨询已结束，请重新发起总统模式咨询")
         if "jev" in previous.task:
             raise ValueError("Jev 复议须保留完整议题并重新表决，不能单席补票")
         if "agent" in previous.task or "agent" in data:
@@ -608,8 +681,9 @@ class Workbench:
             if not demo and not self.key:
                 raise ValueError("请先配置 OpenRouter API 密钥")
             task, context = self.prepare_retry(data) if "retryOf" in data else self.prepare(data)
+            original = agent.snapshot(self.root, task["agent"]) if "agent" in task else None
             if "topK" in task:
-                estimate = self.prices.estimate(task, context, confirm=True)
+                estimate = self.prices.estimate(task, original if task.get("directExecution") else context, confirm=True)
                 selected = [row["model"] for row in estimate["items"]]
                 if data.get("quoteId") != estimate["quoteId"] or data.get("models") != selected:
                     raise ValueError("任务、排序、模型名单或价格已变化，请重新估价并确认")
@@ -619,15 +693,19 @@ class Workbench:
                 run = Proposals(task, provider)
             elif task.get("kind") == "decision":
                 if "jev" in task:
-                    if "agent" in task and not demo and data.get("autoExecute") is not True:
+                    if ("agent" in task and not task.get("presidentMode") and not demo
+                            and data.get("autoExecute") is not True):
                         raise ValueError("请先确认通过后自动执行的范围、测试与模型调用")
                     task["agentGroups"] = jev.groups_for(task, data.get("agentGroups"))
+                if "agent" in task:
+                    task["autoExecute"] = not task.get("presidentMode") and (
+                        data.get("autoExecute") is True or (demo and "jev" in task))
                 run = Decision(task, context, provider)
                 if "agent" in task:
                     if "jev" not in task:
                         task["agentGroups"] = agent.roster(task["models"], data.get("agentGroups"), demo)
                     run.sandbox = self.sandbox
-                    run.agent = agent.Session(self.root, task, agent.snapshot(self.root, task["agent"]))
+                    run.agent = agent.Session(self.root, task, original)
                     run.info["execution"] = run.agent.info
             else:
                 digest = self.sandbox.check()
@@ -661,10 +739,15 @@ class Workbench:
                 elif action == "start":
                     if not run.task["demo"] and not self.key:
                         raise ValueError("请先配置 OpenRouter API 密钥")
+                    if run.task["constitutionRevision"] != self.constitution.read()["revision"]:
+                        raise ValueError("项目宪法已更新，请重新核对任务和执行范围")
                     session.begin()
+                    if run.task.get("presidentMode"):
+                        run.info["userDecision"] = "continue"
                     run.stopped.clear()
                     provider = Demo() if run.task["demo"] else self.client(session.plan["maxTokens"])
                     if isinstance(provider, OpenRouter):
+                        provider.constitution = run.task["constitution"]
                         provider.stopped = run.stopped
                         provider.report_limit = run.report_limit
                     run.info["state"] = "running"

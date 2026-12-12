@@ -25,9 +25,9 @@ export function validate(plan) {
     throw Error("每步输出须为 1 至 65,536 个 token");
 }
 
-export const labels={pending:"待表决",approved:"已通过，待执行",rejected:"未通过",absent:"无有效票",challenged:"已质疑，待修订",
+export const labels={advisory:"咨询完成，待你决定",dismissed:"用户已停止",pending:"待表决",approved:"已通过，待执行",rejected:"未通过",absent:"无有效票",challenged:"已质疑，待修订",
   disputed:"授权待裁决",running:"议员执行中",failed:"执行失败",cancelled:"执行已停止",
-  selecting:"全院终选中",declined:"终选否决",unresolved:"终选无有效票",split:"终选待裁决",
+  selecting:"全院终选中",declined:"终选否决",unresolved:"终选未选出方案",split:"终选待裁决",
   preview:"待确认写入",applied:"已写入",reported:"只读分析完成"};
 
 const progress={waiting:"排队中",running:"执行中",testing:"测试中",failed:"未入选",eligible:"合格",cancelled:"已停止"};
@@ -127,7 +127,7 @@ export function views({esc,btn,icon,parties={}}) {
       <div class="agent-members">${members.map(m=>{
         const poll=f?.polls?.[m.option];
         const score=scores?.[m.option]||poll?.scores.yes;
-        return btn("focus",`<span><strong>${esc(m.model)}</strong><small>${esc(m.option||progress[m.state])}${picked&&m.option===x.selected?" · 已采纳":""}${score?` · ${score.votes} 票`:""}</small></span>
+        return btn("focus",`<span><strong>${esc(m.model)}</strong><small>${esc(m.option||progress[m.state])}${picked&&m.option===x.selected?" · 已采纳":""}${score?` · ${score.votes} 票`:""}${poll?.stopped?" · 超过 P，已停止":""}</small></span>
           <span>${plan.checks.length?m.tests.filter(t=>t.passed).length+" / "+plan.checks.length:"—"}</span>
           <span>${share(score,poll)}</span><span>${partiesFor(score,poll)}</span>`,
           `agent-grid ${row===m?"chosen":""}`,`data-id="${esc(m.model)}" aria-pressed="${row===m}"`);
@@ -140,7 +140,7 @@ export function views({esc,btn,icon,parties={}}) {
           picked?`${f.ruling?"主席裁决":"双多数通过"} · 采纳 ${esc(x.selected)}`:"全院权重和支持派系数须分别过半。弃权和无效票不计入。"}</p>
         ${f.ruling?`<p>裁决理由 · ${esc(f.ruling.reason)}</p>`:""}
         ${f.excerpt?'<p class="contested">部分候选过长，议员收到带标记的节选。请在下方核对本地完整结果。</p>':""}
-        ${selected?`<small>${esc(row.option)} · 支持权重 ${(selected.units/100).toFixed(2)} / ${(f.total/100).toFixed(2)} · ${selected.parties.map(p=>esc(parties[p]||p)).join("、")||"暂无派系过半支持"}</small>`:""}
+        ${selected?`<small>${esc(row.option)} · 支持权重 ${(selected.units/100).toFixed(2)} / ${((f.polls?.[row.option]?.total??f.total)/100).toFixed(2)} · ${selected.parties.map(p=>esc(parties[p]||p)).join("、")||"暂无派系过半支持"}</small>`:""}
         ${x.state==="split"?btn("agentResolve","由我裁决终选","outline compact"):""}
       </div>`:""}
       ${memberDetails(row)}
@@ -162,7 +162,7 @@ export function views({esc,btn,icon,parties={}}) {
       ${preview?`<div class="line tools">${btn("agentApply","核对并写入 "+esc(x.selected),"primary compact")}<small>${a.checks.length?"指定测试全部通过":"未运行测试"} · 尚未写入</small></div>`:""}
       ${x.state==="applied"?`<p class="success">已写入 ${esc(a.folder==="."?root:root+"/"+a.folder)} · ${esc(new Date(x.appliedAt).toLocaleString("zh-CN"))}</p>`:""}
       ${comparison(x,a,focus)}
-      ${done&&!task.demo&&x.state!=="disputed"&&x.state!=="absent"&&x.state!=="challenged"?btn("reconsider","调整任务并重新表决","link"):""}
+      ${done&&!task.demo&&x.state!=="advisory"&&x.state!=="disputed"&&x.state!=="absent"&&x.state!=="challenged"?btn("reconsider",task.directExecution?"调整任务":task.presidentMode?"调整需求并重新咨询":"调整任务并重新表决","link"):""}
     </section>`;
   }
   function resolution(run) {
@@ -183,7 +183,7 @@ export function views({esc,btn,icon,parties={}}) {
         <pre>${esc(x.paths.map(path=>((x.folderFiles||a.files).includes(path)?"修改  ":"新建  ")+path).join("\n"))}</pre>${difference(x.diff)}`:
         `<details ${seats<=6?"open":""}><summary>执行与终选名单 · ${seats} 席</summary><pre>${esc(task.models.join("\n"))}</pre></details>
         <p class="${task.allModels?"warning":""}">${task.demo?"离线示例不调用线上模型。":task.jev?`本次最多 ${seats*a.steps} 次执行请求。终选将逐案表决，发言和复投另计，每案最多 ${task.jev.maxBattles} 场辩论。`:`本次新增最多 ${seats*a.steps} 次执行和 ${seats} 次终选请求，共 ${requests} 次。计入限流重试最多尝试 ${requests*3} 次，费用另计。`}</p>
-        <p>每位议员可按需读取授权文件正文。全院将收到匿名候选差异或报告及测试通过情况。超长候选会标注节选。测试日志和仅测试文件留在本地。</p>
+        <p>${task.constitution?"本次也会发送项目宪法全文。":""}每位议员可按需读取授权文件正文。全院将收到匿名候选差异或报告及测试通过情况。超长候选会标注节选。测试日志和仅测试文件留在本地。</p>
         <p>所有改动只保存在独立副本中。终选通过后仍需你确认写入。</p>`}
       <div class="actions">${btn("close","取消","outline")}${btn(apply?"agentWrite":"agentExecute",
         apply?"确认写入":"确认执行","primary",`data-id="${esc(id)}" data-preview="${esc(x.previewId)}"`)}</div>`;

@@ -24,7 +24,7 @@ class JevTests(unittest.TestCase):
         self.app = Workbench(self.root, self.sandbox, key="fixture", allow_demo=True)
         self.models = ["seat/a", "seat/b", "seat/c", "seat/d", "seat/e"]
         self.enterContext(patch.dict(agent.arena_scores(), dict(zip(self.models, [1350, 1400, 1280, 1350, 1500]))))
-        self.data = {"kind": "decision", "prompt": "是否允许本次变更？", "criteria": "可验证",
+        self.data = {"kind": "decision", "presidentMode": True, "prompt": "是否允许本次变更？", "criteria": "可验证",
                      "models": self.models, "agentGroups": dict.fromkeys(self.models, "build"),
                      "jev": {"forkEvery": 2, "goals": {"seat/a": "检查回归风险"}}}
         self.client = Mock()
@@ -105,7 +105,7 @@ class JevTests(unittest.TestCase):
         self.assertEqual(j["threads"]["seat/a"][1]["heard"], 5)
 
     def test_demo_fork_interval_cap_and_fresh_issue(self):
-        data = {"kind": "decision", "demo": True, "jev": {}}
+        data = {"kind": "decision", "presidentMode": True, "demo": True, "jev": {}}
         full = self.run_job(data)["jev"]
         self.assertEqual(len(full["topics"][0]["rounds"]), 6)
         self.assertEqual(len(full["threads"]), len(SEATS))
@@ -137,7 +137,13 @@ class JevTests(unittest.TestCase):
         self.assertEqual(v["rows"][-1]["state"], "error")
 
     def test_agent_challenge_blocks_all_execution_and_manual_bypass(self):
-        data = {"kind": "decision", "demo": True, "agent": {}, "jev": {"vetoPercent": 30}}
+        self.client.propose.return_value = {"title": "方案", "content": "内容"}
+        prior = self.done(self.app.start({"kind": "proposals", "prompt": "任务", "models": ["seat/e"]}))
+        source = {"id": prior["id"], "model": "seat/e", "type": "proposal"}
+        self.client.judge.side_effect = lambda m, *_: "no" if m in self.models[:2] else "yes"
+        self.client.chat.return_value = {"text": "意见"}
+        data = self.data | {"presidentMode": False, "source": source, "excludeAuthor": False,
+                            "agent": {"folder": "."}, "autoExecute": True, "jev": {"vetoPercent": 30}}
         v = self.run_job(data)
         self.assertEqual(v["execution"]["state"], "challenged")
         self.assertEqual(v["jev"]["topics"][0]["result"]["outcome"], "yes")
@@ -153,20 +159,21 @@ class JevTests(unittest.TestCase):
                                                       if p["stage"]=="counter" else {"text": "重新核对"})
         v = self.run_job(self.data | {"agent": {"folder": ".", "checks": ["python test_slug.py"]},
                                       "autoExecute": True})
-        self.assertEqual(v["execution"]["state"], "challenged")
+        self.assertEqual(v["execution"]["state"], "advisory")
+        self.assertEqual(v["userDecision"], "pending")
         self.assertEqual([r["no"] for r in v["jev"]["topics"][0]["rounds"]], [1, 5])
         self.sandbox.run.assert_not_called()
 
     def test_online_auto_execution_requires_explicit_scope_and_binary_final(self):
-        data = self.data | {"agent": {"folder": ".", "checks": ["python test_slug.py"]},
+        data = self.data | {"presidentMode": False, "agent": {"folder": ".", "checks": ["python test_slug.py"]},
                             "jev": {"mode": "native", "forkEvery": 1}}
         with self.assertRaisesRegex(ValueError, "自动执行"):
             self.app.start(data)
         def judge(model, state, question, mode):
             self.assertEqual(mode, "native")
-            if state["topic"] != "motion":
-                self.assertIn("diff", state["candidate"])
-                self.assertEqual(state["branch"], 1)
+            self.assertNotEqual(state["topic"], "motion")
+            self.assertIn("diff", state["candidate"])
+            self.assertEqual(state["branch"], 0)
             return "yes"
         self.client.judge.side_effect = judge
         self.client.chat.return_value = {"action": "write", "summary": "新增文件",
@@ -174,7 +181,7 @@ class JevTests(unittest.TestCase):
         v = self.run_job(data | {"autoExecute": True})
         x = v["execution"]
         self.assertEqual(x["state"], "preview", x.get("error"))
-        self.assertEqual(self.client.judge.call_count, 10)
+        self.assertEqual(self.client.judge.call_count, 5)
         self.client.adopt.assert_not_called()
         self.assertEqual([c.args[-1] for c in self.sandbox.run.call_args_list], ["python test_slug.py"]*5)
         self.assertFalse((self.root / "result.txt").exists())
@@ -185,10 +192,12 @@ class JevTests(unittest.TestCase):
         self.client.judge.side_effect = lambda m,s,*_: "yes" if s["topic"]=="motion" else "no"
         self.client.chat.side_effect = lambda m,system,p: ({"text": "请澄清范围"} if "stage" in p else
             {"action": "write", "summary": m, "files": [{"path": "result.txt", "content": m}]})
-        v = self.run_job(self.data | {"agent": {"folder": "."}, "autoExecute": True})
-        self.assertEqual(v["execution"]["state"], "challenged")
+        v = self.run_job(self.data | {"presidentMode": False, "agent": {"folder": "."}, "autoExecute": True})
+        self.assertEqual(v["execution"]["state"], "unresolved")
+        self.assertEqual(len(v["jev"]["topics"]), 5)
+        self.assertTrue(all(p["stopped"] for p in v["execution"]["final"]["polls"].values()))
         self.assertNotIn("previewId", v["execution"])
-        self.assertEqual(v["jev"]["topics"][1]["id"], "P5")
+        self.assertEqual(v["jev"]["topics"][0]["id"], "P5")
         self.assertFalse((self.root / "result.txt").exists())
 
     def test_cancel_before_revote_prevents_auto_execution(self):

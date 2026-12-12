@@ -303,7 +303,7 @@ function svgElement(tag,attributes) {
   return elem;
 }
 
-export function render(root, rows, focus, remember, modelName, allowStatement=false, groups={}, state="finished", option=null,legacy=false,binary=false,challenged=false) {
+export function render(root, rows, focus, remember, modelName, allowStatement=false, groups={}, state="finished", option=null,legacy=false,binary=false,challenged=false,advisory=false) {
   const report=division(rows,groups,state,legacy);
   const seats=report.ranks.flatMap(g=>agenda(g.members).sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state)));
   if (!seats.length) {
@@ -316,7 +316,8 @@ export function render(root, rows, focus, remember, modelName, allowStatement=fa
   const valid=yes+no;
   const pending=waiting+voting;
   const w=report.w;
-  const result=challenged?"已触发质疑":option?"终选议席 · "+option:({pending:"表决进行中",stopped:"表决已停止",absent:"暂无有效票",yes:"双多数通过",no:"双多数否决",disputed:"意见分歧 · 待处理"})[report.outcome];
+  const result=advisory?({yes:"建议通过",no:"建议否决",disputed:"意见分歧",absent:"无有效票",pending:"正在咨询",stopped:"咨询已停止"})[report.outcome]+" · 由你决定":
+    challenged?(option?option+" · ":"")+"超过否决阈值，方案已停止":option?"终选议席 · "+option:({pending:"表决进行中",stopped:"表决已停止",absent:"暂无有效票",yes:"双多数通过",no:"双多数否决",disputed:"意见分歧 · 待处理"})[report.outcome];
   const resultStyle=challenged?"contested":option?"":({yes:"positive",no:"negative",disputed:"contested"})[report.outcome]||"";
   const positive=binary?"通过":option?"投本案":"同意", negative=option&&!binary?"另选或否决":"否决";
   const percentage=valid?w.percent.toFixed(2)+"%":"—";

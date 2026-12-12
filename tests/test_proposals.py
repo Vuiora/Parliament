@@ -85,7 +85,7 @@ class ProposalTest(unittest.TestCase):
 
     def test_speech_and_empty_abstention(self):
         with patch.object(OpenRouter, "decide", return_value=VOTE):
-            first = self.complete(DRAFT | {"kind": "decision"})
+            first = self.complete(DRAFT | {"kind": "decision", "presidentMode": True})
         with patch.object(OpenRouter, "decide", return_value={"choice": "abstain"}):
             second = self.complete(ballot(first, "speech"))
         self.assertEqual(second.task["statement"]["content"], VOTE["reason"])

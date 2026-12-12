@@ -83,7 +83,7 @@ class WorkflowTest(unittest.TestCase):
         return job.view()
 
     def test_top_k_uses_recorded_capabilities_and_one_request_per_vote(self):
-        task = {"kind": "decision", "prompt": "是否通过？", "topK": 2, "maxTokens": 512,
+        task = {"kind": "decision", "presidentMode": True, "prompt": "是否通过？", "topK": 2, "maxTokens": 512,
                 "agent": {"folder": "."}, "agentGroups": {NEMO: "general", PLAIN: "build"}}
         with patch.object(OpenRouter, "request", return_value={"data": MODELS}) as catalog:
             estimate = self.app.estimate(task)
@@ -106,13 +106,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(rows[NEMO]["state"], "yes")
         self.assertEqual(rows[PLAIN]["state"], "error")
         self.assertEqual(rows[PLAIN]["replyIssue"], "length")
-        self.assertEqual(job["execution"]["state"], "approved")
+        self.assertEqual(job["execution"]["state"], "advisory")
+        self.assertEqual(job["execution"]["outcome"], "yes")
         self.assertEqual(job["task"]["estimate"]["quoteId"], estimate["quoteId"])
 
     def test_manual_model_from_catalog_and_malformed_vote_no_automatic_retry(self):
         with patch.object(OpenRouter, "request", return_value={"data": MODELS}):
             self.app.models()
-        task = {"kind": "decision", "models": [NEMO], "prompt": "启动？",
+        task = {"kind": "decision", "presidentMode": True, "models": [NEMO], "prompt": "启动？",
                 "agent": {"folder": "."}, "agentGroups": {NEMO: "general"}}
         with patch.object(OpenRouter, "request", return_value=reply('PRIVATE {"choice":"yes"')) as send:
             job = self.done(self.app.start(task))
@@ -120,13 +121,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(send.call_args.args[1]["response_format"], {"type": "json_object"})
         self.assertEqual(job["rows"][0]["replyIssue"], "format")
         self.assertNotIn("PRIVATE", json.dumps(job))
-        self.assertEqual(job["execution"]["state"], "absent")
+        self.assertEqual(job["execution"]["outcome"], "absent")
+        self.app.advice_action({"id": job["id"], "choice": "dismiss", "confirm": True})
         with self.assertRaises(ValueError):
             self.app.agent_action({"id":job["id"], "action":"start", "confirm":True})
 
     def test_missing_catalog_and_unknown_model_fall_back_without_extra_calls(self):
         with patch.object(OpenRouter, "request", return_value=reply('{"choice":"abstain"}')) as send:
-            result = self.done(self.app.start({"kind":"decision","models":["custom/example"],"prompt":"议题"}))
+            result = self.done(self.app.start({"kind":"decision", "presidentMode": True,"models":["custom/example"],"prompt":"议题"}))
         self.assertEqual(send.call_count, 1)
         self.assertNotIn("response_format", send.call_args.args[1])
         self.assertEqual(result["rows"][0]["state"], "abstain")
