@@ -22,6 +22,21 @@ test("exact ID lookup distinguishes a real 1.00 weight from an unrated model", (
   assert.equal(performance("cohere/command-r-08-2024").score,null);
 });
 
+test("Astra borrows the strongest Fable weight but keeps its own seat and exact ID", () => {
+  const astra="openai/gpt-6.3-astra";
+  const fable="anthropic/claude-fable-5.1";
+  assert.equal(hasWeight(astra),true);
+  assert.equal(performance(astra).score,performance(fable).score);
+  assert.equal(performance(astra).units,180);
+  assert.match(performance(astra).label,/指定权重.*claude-fable-5\.1/);
+  assert.equal(partyFor(astra),"build");
+  assert.equal(hasWeight(astra+":batch"),false);
+  assert.equal(hasWeight("~openai/gpt-astra-latest"),false);
+  assert.equal(division([{model:astra,state:"yes"},{model:fable,state:"no"}]).chamber,"tie");
+  assert.deepEqual(agenda([low,astra,fable].map(model=>({model,state:"proposed"}))).map(r=>r.model),
+    [astra,fable,low]);
+});
+
 test("only completed proposals occupy seats, in descending order with stable ties", () => {
   const rows = [low,missing,"other/same",high].map(model=>({model,state:"proposed"}));
   rows.unshift({model:high,state:"error"});

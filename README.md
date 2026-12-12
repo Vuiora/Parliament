@@ -1,4 +1,4 @@
-# Congress
+# Parliament（议会）
 
 **一个在本地运行的多模型议会。** 通过 OpenRouter 让多个模型独立提出方案，用同一组测试验证改动，再由议会投票。你可以查看每一票的理由、每份代码差异，并决定是否写入项目。
 
@@ -9,12 +9,12 @@
 需要 Python 3.12 或更高版本。后端只用 Python 标准库，前端无需构建。建议使用 Git 2.41 或更高版本克隆此 SHA-256 仓库。
 
 ```sh
-git clone https://github.com/Vuiora/Congress.git
-cd Congress
-python -m congress
+git clone https://github.com/Vuiora/Parliament.git
+cd Parliament
+python -m parliament
 ```
 
-打开 [本地工作台](http://127.0.0.1:8765)。如果系统的 Python 命令是 `python3`，请在下列命令中也使用 `python3`。
+打开 [本地工作台](http://127.0.0.1:8765)。如果系统的 Python 命令是 `python3`，请在下列命令中也使用 `python3`。从 Congress 升级时，原启动命令 `python -m congress` 和已有示例副本仍然可用。
 
 **先试一次离线表决。** 在[模型议会](http://127.0.0.1:8765/#council)点「90 席示例」。首轮 57 票通过、33 票否决。展开辩论记录，看每场复投如何改变结果。再把质疑阈值调为 30%，重新运行示例，观察为什么首轮就会暂停。示例使用模拟票，无需 API 密钥或 Docker。
 
@@ -24,14 +24,14 @@ python -m congress
 docker pull python:3.13-alpine
 ```
 
-在「新建评测 → 离线示例」点「开始评测」。三个固定方案会分别尝试修复 `slugify` 函数。对比中文、重音字母和连续标点的测试结果，再查看差异。首次启动会把示例复制到 `.congress/playground`，确认部署只修改这份副本。
+在「新建评测 → 离线示例」点「开始评测」。三个固定方案会分别尝试修复 `slugify` 函数。对比中文、重音字母和连续标点的测试结果，再查看差异。首次启动会把示例复制到 `.parliament/playground`，确认部署只修改这份副本。
 
 ## 用在自己的项目中
 
-在 Congress 仓库目录运行下列命令，将 `../my-project` 替换为要操作的项目目录。使用另一个端口可以保留示例会话。
+在 Parliament 仓库目录运行下列命令，将 `../my-project` 替换为要操作的项目目录。使用另一个端口可以保留示例会话。
 
 ```sh
-python -m congress "../my-project" --port 8766
+python -m parliament "../my-project" --port 8766
 ```
 
 打开 [项目工作台](http://127.0.0.1:8766)，在「工作台设置」中输入自己的 OpenRouter 密钥，或在启动前通过环境变量 `OPENROUTER_API_KEY` 提供。请勿将密钥写入源码、任务描述或测试命令。
@@ -64,7 +64,8 @@ python -m congress "../my-project" --port 8766
 
 ## 议会规则
 
-- **线上议员**必须有与模型 ID 精确匹配的 Arena 评分。未匹配的模型可以参加普通代码评测，不能作为议员、倡议者或 Agent 执行成员。
+- **线上议员**必须有精确匹配的 Arena 评分或议会指定的权重。未设权重的模型可以参加普通代码评测，不能作为议员、倡议者或 Agent 执行成员。
+- **[GPT-6.3 Astra](https://openrouter.ai/openai/gpt-6.3-astra)**（`openai/gpt-6.3-astra`）采用内置榜单中 Fable 系列的最高分。当前参照 Claude Fable 5.1，议会指定分为 1511.8，票权为 1.80。该规则影响选模和计票，模型调用与费用仍按 Astra 本身计算。
 - **选模方式**包括手选、全量、正向 Top K 和最低价 Top K。两种 Top K 都能追加模型。名单按 ID 去重，每个入选的提案模型对应一个倡议名额。
 - **每席权重**由评分换算，范围为 0.50 到 2.00。先算全院加权多数，再算每个派系内部的加权多数。每个有有效票的派系占一票。两项多数均同意才通过，均否决则否决，冲突或平票交由用户裁决或修订复议。
 - **费用估算**使用 OpenRouter 公开目录。Top K 按各席一次调用估价，原生 Jev 判断单独计费。追加发言、复投、执行和终选会产生额外调用，尤其是全量模式。确认前请核对请求上限和发送范围。
@@ -89,4 +90,4 @@ git rev-parse --show-object-format
 
 ## 许可与数据来源
 
-Congress 的项目代码采用 [Apache License 2.0](LICENSE)。内置文本评分来自 [LMArena 数据集](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)，适用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。模型 ID 映射参考 [llm-pareto](https://github.com/KaidevLabs/llm-pareto)。第三方归属和处理方式见 [NOTICE](NOTICE)。
+Parliament 的项目代码采用 [Apache License 2.0](LICENSE)。内置文本评分来自 [LMArena 数据集](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)，适用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。模型 ID 映射参考 [llm-pareto](https://github.com/KaidevLabs/llm-pareto)。第三方归属和处理方式见 [NOTICE](NOTICE)。

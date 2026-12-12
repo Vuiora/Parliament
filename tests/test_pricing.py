@@ -169,6 +169,22 @@ class PriceTest(unittest.TestCase):
         self.assertIn("diff", focused[6])
         self.assertNotIn("diff", focused[0])
 
+    def test_astra_reference_changes_ranking_but_not_price_or_model(self):
+        astra, fable = "openai/gpt-6.3-astra", "anthropic/claude-fable-5.1"
+        rows = [model("astra", ".000008", id=astra), model("fable", ".000010", id=fable),
+                model("cheap", ".000001", id="anthropic/claude-fable-5.2"),
+                model("unrated", id=astra + ":batch")]
+        task = MOTION | {"paidOnly": False}
+        result = quote(rows, task | {"topKMode": "performance"}, {}, NOW)
+        first, second = result["items"]
+        self.assertEqual((first["model"], second["model"]), (astra, fable))
+        self.assertEqual(first["scoreReference"], fable)
+        self.assertEqual(first["arenaScore"], second["arenaScore"])
+        self.assertEqual(Decimal(first["input"]), result["inputTokens"] * Decimal(".000008"))
+        cheap = quote(rows, task | {"topK": 1, "extraModels": [astra]}, {}, NOW)
+        self.assertEqual([r["model"] for r in cheap["items"]], ["anthropic/claude-fable-5.2", astra])
+        self.assertEqual(quote(rows[:1], task | {"topK": 1}, {}, NOW)["items"][0]["model"], astra)
+
     def test_performance_uses_exact_arena_ratings_then_cost_and_id(self):
         high, tied1, tied2 = "google/gemini-4-carbon", "meta/muse-spark-1.3", "xiaomi/mimo-v2.6-pro"
         self.assertEqual(len(arena_scores()), 125)

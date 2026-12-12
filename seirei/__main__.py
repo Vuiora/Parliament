@@ -10,7 +10,7 @@ from .server import make_server
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Congress 本地多模型议会工作台")
+    parser = argparse.ArgumentParser(description="Parliament（议会）本地多模型工作台")
     parser.add_argument("project", nargs="?", type=Path, help="代码区根目录，省略时使用示例副本")
     parser.add_argument("--image", default=DEFAULT_IMAGE, help="本地 Linux 测试镜像")
     parser.add_argument("--port", type=int, default=8765)
@@ -20,10 +20,10 @@ def main():
         parser.error("端口或超时时间不在有效范围内")
     if not args.image or args.image.startswith("-"):
         parser.error("无效的镜像名称")
-    playground = Path(".congress/playground")
+    playground = Path(".parliament/playground")
     if not args.project and not playground.exists():
         # Keep the user's existing offline project when upgrading.
-        for legacy in (Path(".seirei/playground"), Path(".seiren/playground")):
+        for legacy in (Path(".congress/playground"), Path(".seirei/playground"), Path(".seiren/playground")):
             if legacy.is_dir():
                 playground = legacy
                 break
@@ -35,7 +35,7 @@ def main():
     app = Workbench(root, Docker(args.image, args.timeout), os.getenv("OPENROUTER_API_KEY", "").strip(),
                     allow_demo=args.project is None)
     with make_server(app, args.port) as server:
-        print(f"Congress  http://127.0.0.1:{server.server_port}  ·  {root}", flush=True)
+        print(f"Parliament  http://127.0.0.1:{server.server_port}  ·  {root}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

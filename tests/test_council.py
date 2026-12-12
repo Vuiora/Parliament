@@ -75,6 +75,30 @@ class CouncilTest(unittest.TestCase):
         self.assertCountEqual([args.args[0] for args in call.call_args_list], models)
         self.assertIn("example/unrated", self.app.catalog)
 
+    def test_astra_has_the_highest_fable_weight_and_keeps_its_own_model_id(self):
+        astra = "openai/gpt-6.3-astra"
+        fable = "anthropic/claude-fable-5.1"
+        self.assertNotIn(astra, arena_scores())
+        self.assertEqual(agent.weight(astra), 180)
+        self.assertEqual(agent.weight(astra), agent.weight(fable))
+        self.assertFalse(has_weight(astra + ":batch"))
+        self.assertFalse(has_weight("~openai/gpt-astra-latest"))
+        with patch.dict(arena_scores(), {"anthropic/claude-fable-future": 1550}):
+            self.assertEqual(agent.weight(astra), 200)
+        data = {"kind": "decision", "prompt": "评估改动", "models": [astra], "jev": {},
+                "agentGroups": {astra: "build"}}
+        self.app.catalog = (astra, astra + ":batch", "example/unrated")
+        with patch.object(OpenRouter, "judge", return_value="yes") as judge:
+            for extra in ({}, {"allModels": True, "confirmedCount": 1}):
+                job = self.complete(data | extra)
+                self.assertEqual(job.rows[0]["state"], "yes")
+                self.assertEqual(judge.call_args.args[0], astra)
+                scores = job.info["jev"]["topics"][0]["result"]["scores"]
+                self.assertEqual(scores["yes"]["units"], 180)
+        self.assertEqual(agent.roster([astra], data["agentGroups"], False), {astra: "build"})
+        self.assertEqual(self.app.prepare({"kind": "proposals", "prompt": "建议", "models": [astra]})[0]["models"],
+                         [astra])
+
     def test_cheap_top_k_filters_before_ranking_and_never_backfills_with_unrated(self):
         expensive, cheap, middle = list(arena_scores())[:3]
         names = ["example/free", expensive, cheap, middle]

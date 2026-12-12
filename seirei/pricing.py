@@ -19,22 +19,39 @@ WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 
 
 @cache
-def arena_scores():
-    """Read the same exact-ID JSON snapshot used for council weights, without running JS."""
+def _council_data(section):
+    """Read shared council configuration without executing the browser module."""
     source = (Path(__file__).parent / "web" / "council.js").read_text(encoding="utf-8")
-    data = source.partition("/* BEGIN ARENA JSON */")[2].partition("/* END ARENA JSON */")[0]
+    data = source.partition(f"/* BEGIN {section} JSON */")[2].partition(f"/* END {section} JSON */")[0]
     return json.loads(data)
 
 
-def has_weight(model):
-    score = arena_scores().get(model)
+def arena_scores():
+    return _council_data("ARENA")
+
+
+def valid_score(score):
     return type(score) in (float, int) and math.isfinite(score) and score > 0
+
+
+def score_source(model):
+    """Resolve an explicitly assigned weight without changing the model used for calls or pricing."""
+    prefix = _council_data("WEIGHT FAMILIES").get(model)
+    if not prefix:
+        return model
+    scores = arena_scores()
+    members = (name for name, score in scores.items() if name.startswith(prefix) and valid_score(score))
+    return max(members, key=scores.get, default=model)
+
+
+def has_weight(model):
+    return valid_score(arena_scores().get(score_source(model)))
 
 
 def require_weights(models):
     for model in models:
         if not has_weight(model):
-            raise ValueError(f"{model} 未设议会权重，请选择与 Arena 榜单 ID 精确匹配的模型")
+            raise ValueError(f"{model} 未设议会权重，请选择有 Arena 评分或指定权重的模型")
 
 
 def top_settings(data):
@@ -164,7 +181,10 @@ def quote(models, task, context, now):
                 free.add(name)
                 continue
             if scores is not None and has_weight(name):
-                item[1]["arenaScore"] = scores[name]
+                reference = score_source(name)
+                item[1]["arenaScore"] = scores[reference]
+                if reference != name:
+                    item[1]["scoreReference"] = reference
             available[name] = item
         except (KeyError, ValueError, TypeError, InvalidOperation):
             continue  # unknown, variable or invalid prices must never sort as free
@@ -177,7 +197,7 @@ def quote(models, task, context, now):
     ranked = [item for name, item in available.items() if scores is None or has_weight(name)]
     if len(ranked) < k:
         if scores is not None:
-            raise ValueError(f"本轮符合条件且有 Arena 评分的模型只有 {len(ranked)} 个，请调低 K 或调整筛选条件")
+            raise ValueError(f"本轮符合条件且有 Arena 评分或指定权重的模型只有 {len(ranked)} 个，请调低 K 或调整筛选条件")
         raise ValueError(f"当前条件下可估价的模型只有 {len(ranked)} 个，请调低 K 或输出上限")
 
     def order(item):

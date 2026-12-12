@@ -194,6 +194,7 @@ pre span { display: block; padding-inline: 10px; }
 }
 @media (max-width: 1150px) {
   :root { --aside: 194px; }
+  .wordmark { padding-inline: 2px; font-size: 21px; gap: 7px; }
   main { padding-inline: 3%; }
   article { padding: 18px; }
   .columns { gap: 17px; grid-template-columns: minmax(0,1.6fr) minmax(284px,1fr); }

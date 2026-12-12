@@ -134,8 +134,24 @@ const arena = Object.freeze(
 }
 /* END ARENA JSON */
 );
-export const hasWeight=id=>Object.hasOwn(arena,id)&&Number.isFinite(arena[id])&&arena[id]>0;
-export const ratedCount=Object.keys(arena).filter(hasWeight).length;
+// Exact recipient IDs only. Reference the best rated member of the named family,
+// without inserting a synthetic Arena result into the public snapshot.
+const weightFamilies = Object.freeze(
+/* BEGIN WEIGHT FAMILIES JSON */
+{
+  "openai/gpt-6.3-astra": "anthropic/claude-fable-"
+}
+/* END WEIGHT FAMILIES JSON */
+);
+const rated=Object.keys(arena).filter(id=>Number.isFinite(arena[id])&&arena[id]>0);
+export const ratedCount=rated.length;
+export const weightReferences=Object.freeze(Object.fromEntries(Object.entries(weightFamilies).map(([id,prefix])=>
+  [id,rated.filter(m=>m.startsWith(prefix)).sort((a,b)=>arena[b]-arena[a])[0]]).filter(([,ref])=>ref)));
+function scoreFor(id) {
+  const source=Object.hasOwn(weightReferences,id)?weightReferences[id]:id;
+  return Object.hasOwn(arena,source)?arena[source]:null;
+}
+export const hasWeight=id=>Number.isFinite(scoreFor(id))&&scoreFor(id)>0;
 
 // Fixed local classifier, public OpenRouter profiles, 2026-12-12. See seirei.factions.local_class.
 export const parties=Object.freeze({build:"工程实现派",reason:"推理分析派",create:"创意表达派",lean:"轻量效率派",general:"通用协作派"});
@@ -152,12 +168,14 @@ export function performance(id,legacy=false) {
   const sample={"demo/opal":1450,"demo/amber":1380,"demo/cobalt":1320};
   const demo=id.startsWith("demo/");
   const seat=/^demo\/seat-(0[1-9]|[1-8]\d|90)$/.test(id);
-  const score=demo?(sample[id]??(seat?1150+Number(id.slice(10))*73%351:null)):hasWeight(id)?arena[id]:null;
+  const score=demo?(sample[id]??(seat?1150+Number(id.slice(10))*73%351:null)):hasWeight(id)?scoreFor(id):null;
   if (score==null) return legacy?{score:null,units:100,label:"历史票 · 原权重 1.00"}:
     {score:null,units:0,label:"未设权重 · 不可入席"};
   // Store integer hundredths so ties survive floating-point summation.
   const units=Math.round(Math.min(2,Math.max(.5,2**((score-1300)/250)))*100);
-  return {score,units,label:(demo?"示例分 ":"Arena ")+score+" · 权重 "+(units/100).toFixed(2)};
+  const reference=weightReferences[id];
+  const source=demo?"示例分 ":reference?`指定权重 · 参照 ${reference} `:"Arena ";
+  return {score,units,label:source+score+" · 权重 "+(units/100).toFixed(2)};
 }
 
 export function agenda(rows) {

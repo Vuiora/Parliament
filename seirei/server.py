@@ -60,6 +60,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "files": files, "image": app.sandbox.image,
                                         "agent": True, "councilAgent": True, "autoCreate": True, "folders": folders,
                                         "folderAccess": True, "weightedOnly": True, "jev": DEFAULTS,
+                                        "assignedWeights": True,
                                         "timeout": app.sandbox.timeout, "key": bool(app.key),
                                         "demo": OPTIONS if app.allow_demo else None,
                                         "history": app.history(), "writeHeader": WRITE_HEADER,

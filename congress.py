@@ -1,6 +1,6 @@
-"""Run the Congress workbench with python -m congress."""
+"""Compatibility entry point for installations using python -m congress."""
 
-from seirei.__main__ import main
+from parliament import main
 
 
 if __name__ == "__main__":

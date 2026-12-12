@@ -1,1 +1,1 @@
-"""Congress local model evaluation workbench."""
+"""Parliament local model evaluation workbench."""

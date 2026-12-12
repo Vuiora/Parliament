@@ -1,4 +1,4 @@
-# Congress 使用指南
+# Parliament（议会）使用指南
 
 在本地 Web 工作台给多个 OpenRouter 模型下达同一项代码任务，用独立的 Docker 容器运行验收测试。比较得分、测试日志和代码差异后，由你选择一个方案写入项目。
 
@@ -7,22 +7,22 @@
 使用 Python 3.12 或更高版本、Docker CLI 和运行中的 Linux 容器引擎。服务端仅用 Python 标准库，前端无需构建。
 
 ```powershell
-git clone https://github.com/Vuiora/Congress.git
-Set-Location Congress
+git clone https://github.com/Vuiora/Parliament.git
+Set-Location Parliament
 docker pull python:3.13-alpine
-python -m congress
+python -m parliament
 ```
 
 打开 [本地工作台](http://127.0.0.1:8765)，在「离线示例」中点击「开始评测」。示例使用三个固定的代码方案和模拟票，实际执行九次容器测试，无需密钥。
 
-首次启动会复制 `example` 到 `.congress/playground`。示例部署仅改动当前副本。再次运行时，和当前文件相同的方案会显示为未产生改动。
+首次启动会复制 `example` 到 `.parliament/playground`。从旧版本升级时，若已有 `.congress/playground`、`.seirei/playground` 或 `.seiren/playground`，工作台会沿用原副本。示例部署仅改动当前副本。再次运行时，和当前文件相同的方案会显示为未产生改动。
 
 ## 打开已有项目
 
-从 Congress 目录运行下面的命令，把路径换成项目根目录。可保持示例服务运行，在 [8766 端口](http://127.0.0.1:8766) 使用实际项目。
+从 Parliament 目录运行下面的命令，把路径换成项目根目录。可保持示例服务运行，在 [8766 端口](http://127.0.0.1:8766) 使用实际项目。
 
 ```powershell
-python -m congress "../my-project" --port 8766
+python -m parliament "../my-project" --port 8766
 ```
 
 1. 点击「配置 API 密钥」输入 OpenRouter 密钥。也可在启动前设置环境变量 `OPENROUTER_API_KEY`。页面输入的密钥保存在当前服务进程内，不写入配置文件。
@@ -39,7 +39,7 @@ python -m congress "../my-project" --port 8766
 
 | 模式 | 选取规则 | 同分或同价时 |
 | --- | --- | --- |
-| 正向 Top K | 按议会现有的 LMArena 文本榜评分从高到低，仅限模型 ID 精确匹配的条目 | 同分优先选本轮估价低的模型，再按模型 ID 排序 |
+| 正向 Top K | 按议会评分从高到低，含精确匹配的 Arena 评分与指定权重对应的分数 | 同分优先选本轮估价低的模型，再按模型 ID 排序 |
 | 最低价 Top K | 按本轮预估费用从低到高。议会先排除未设权重的模型 | 同价按模型 ID 排序 |
 
 1. 在「代码评测」中切换到 OpenRouter，填写任务、文件和测试。也可以在「模型议会」输入独立议题，或从线上评测的候选详情进入「表决此方案」。
@@ -80,7 +80,9 @@ python -m congress "../my-project" --port 8766
 
 初始分取自 [LMArena 文本榜](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，2026-11-22 评分），基于 [Arena Pareto 的 OpenRouter 映射](https://github.com/KaidevLabs/llm-pareto/tree/main/public/data) 2026-12-11 快照，只保留 125 条标为 exact 的映射，分数取一位小数。该榜反映文本偏好，无法保证具体任务的正确率。采用固定快照，不向榜单站点发送任务内容。离线示例使用模拟分。
 
-**议会只允许有明确权重的模型入席。** 模型 ID 必须与工作台内置的 Arena 评分精确匹配。别名和免费变体须有独立匹配记录。派系归属不能代替权重。议会征集提案、独立表决、代码采纳、复议、补试和文件夹 Agent 都适用。普通代码评测和匿名互评沿用原规则。离线示例使用固定模拟分。
+**议会只允许有明确权重的模型入席。** 模型 ID 必须与内置 Arena 评分或指定权重规则精确匹配。别名和免费变体须有独立匹配记录。派系归属不能代替权重。议会征集提案、独立表决、代码采纳、复议、补试和文件夹 Agent 都适用。普通代码评测和匿名互评沿用原规则。离线示例使用固定模拟分。
+
+**GPT-6.3 Astra** 使用单独的指定权重规则。在「添加模型」或 Top K 的「追加模型」中搜索 `openai/gpt-6.3-astra`。该 ID 跟随内置评分中 `anthropic/claude-fable-` 系列的最高分，目前为 `anthropic/claude-fable-5.1` 的 1511.8，权重 1.80。更新榜单时自动重新取最高分。这个分数只用于议会排名和计票，原始榜单仍为 125 条。Astra 的请求、定价与派系归属均独立，批处理版和浮动别名不继承这项权重。
 
 工作台按 `权重 = 2 ** ((分数 - 1300) / 250)` 换算，限制在 0.50 至 2.00，保留两位小数后求和。有评分且算得 1.00 的模型可以入席。未匹配的模型不再获得默认票权。
 
@@ -151,7 +153,7 @@ python -m congress "../my-project" --port 8766
 
 ## 议会执行文件夹 Agent
 
-在 Congress 目录中运行 `python -m congress "../my-project"`，打开 [文件夹 Agent](http://127.0.0.1:8765/#agent)。把命令中的路径换成要授权的项目即可。工作台能操作的范围固定在启动时指定的目录及其普通子目录。
+在 Parliament 目录中运行 `python -m parliament "../my-project"`，打开 [文件夹 Agent](http://127.0.0.1:8765/#agent)。把命令中的路径换成要授权的项目即可。工作台能操作的范围固定在启动时指定的目录及其普通子目录。
 
 1. 在「模型议会 → 文件夹 Agent」填写任务、背景与验收要求。也可以在表决某份线上提案或发言时勾选「为本次表决附加文件夹 Agent 任务」。普通表决没有文件操作权限。
 2. 选择目标文件夹。新任务默认使用「文件夹自主读写」，无需逐个选择文件。议员可自行浏览目标目录及子目录、读取和修改源码、新建文件和子目录。如需限制可见范围，切到「逐文件授权」，再分别指定只读、可修改或仅测试文件。切换访问方式会清空逐文件选择，切换目录还会清空测试。

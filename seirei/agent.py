@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .demo import OPTIONS, SEATS
 from .factions import GROUPS
-from .pricing import arena_scores, require_weights
+from .pricing import arena_scores, require_weights, score_source
 from .project import MAX_BYTES, PathConflict, Snapshot, target_folder
 from .router import ReplyError
 
@@ -91,7 +91,7 @@ def weight(model):
         demo[model] = 1150 + int(model[-2:]) * 73 % 351
     if model not in demo:
         require_weights([model])
-    score = demo[model] if model in demo else arena_scores()[model]
+    score = demo[model] if model in demo else arena_scores()[score_source(model)]
     return math.floor(100 * max(.5, min(2, 2 ** ((score - 1300) / 250))) + .5)
 
 

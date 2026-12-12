@@ -207,7 +207,7 @@ class OpenRouter:
                     raise
 
     def _request_once(self, path, body):
-        headers = {"Content-Type": "application/json", "X-Title": "Congress"}
+        headers = {"Content-Type": "application/json", "X-Title": "Parliament"}
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
         request = Request(DECISIONS if path == "decisions" else API + path, headers=headers,

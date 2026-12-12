@@ -59,10 +59,13 @@ function topLabel(d) {
 }
 const recused = (d,id) => d.excludeAuthor && d.source?.model===id;
 const isCouncil = d => !d.demo&&["decision","proposals"].includes(d.kind);
-const admitted = (d,id) => !isCouncil(d)||council.hasWeight(id);
+// A previous process can serve this newer UI while retaining the old scoring logic.
+const weighted = id => council.hasWeight(id)&&(config.assignedWeights||!Object.hasOwn(council.weightReferences,id));
+const admitted = (d,id) => !isCouncil(d)||weighted(id);
 function checkSeats(d,ids) {
   const missing=ids.find(id=>!admitted(d,id));
-  if (missing) throw Error(`${missing} 未设议会权重，请选择与 Arena 榜单 ID 精确匹配的模型`);
+  if (missing&&council.weightReferences[missing]) throw Error("当前服务保留原有权重，使用指定权重请打开新版 Parliament 服务");
+  if (missing) throw Error(`${missing} 未设议会权重，请选择有 Arena 评分或指定权重的模型`);
 }
 const activeExtras = d => (d.extraModels||[]).filter(id=>!recused(d,id));
 const automaticModels = d => new Set(d.estimate?.items.slice(0,d.topK).map(r=>r.model));
@@ -93,7 +96,7 @@ function modal(label, content) {
 }
 function navigation() {
   const recent = config.history.slice(0,6);
-  $("#sidebar").innerHTML = `<div class="wordmark"><img src="/logo.svg" alt="">Congress</div>
+  $("#sidebar").innerHTML = `<div class="wordmark"><img src="/logo.svg" alt="">Parliament</div>
     <button class="project" data-act="settings" title="${esc(config.root)}">${icon("folder",19)}<span>${esc(config.project)}</span>${icon("chevron",15)}</button>
     <nav>${btn("new",icon("grid")+"新建评测",page==="new"?"active":"")}
     ${btn("council",icon("vote")+"模型议会",page==="council"||["decision","proposals"].includes(current?.task.kind)?"active":"")}
@@ -101,7 +104,7 @@ function navigation() {
     <div class="recents"><div class="overline">最近评测</div>
     ${recent.map(r=>btn("open",`<i class="dot ${r.state}"></i><span>${esc(r.prompt)}</span>`,current?.id===r.id?"active":"",`data-id="${r.id}"`)).join("")||'<p class="muted small">完成评测后，记录会显示在这里</p>'}</div>
     <footer>${btn("help",icon("book")+"使用指南")}${btn("settings",icon("settings")+"工作台设置")}</footer>`;
-  $("#top").innerHTML = `${btn("menu",icon("menu"),"icon mobile",'aria-label="打开菜单"')}<span class="mobile mini"><img src="/logo.svg" alt="">Congress</span><span class="crumb">工作台 ${icon("chevron",14)}</span>
+  $("#top").innerHTML = `${btn("menu",icon("menu"),"icon mobile",'aria-label="打开菜单"')}<span class="mobile mini"><img src="/logo.svg" alt="">Parliament</span><span class="crumb">工作台 ${icon("chevron",14)}</span>
     <b>${current?.task.kind==="proposals"?"模型提案":current?.task.kind==="decision"?"表决结果":({new:"新建评测",council:"模型议会",history:"评测记录",run:"评测结果"})[page]}</b>
     <div class="grow"></div>
     ${btn("settings",`<i class="dot ${dockerError?"idle":"ready"}"></i>${!dockerError?"沙箱就绪":dockerError==="检查中"?"检查中":"沙箱未就绪"}`,"connection")}
@@ -146,7 +149,9 @@ function priceSummary(q) {
     <p class="small">每个模型预计输入 ${q.inputTokens.toLocaleString()} 个 token，按输出 ${q.maxTokens.toLocaleString()} 个 token 估算。</p>
     <div class="price-split">${["input","output","request"].map((key,i)=>`<span>${["输入","输出","固定费"][i]} ${esc(usd(q[key]))}</span>`).join("")}</div>
     <ol class="prices">${q.items.map((r,i)=>{
-      const tags=[i>=k?"手选追加":"",r.arenaScore!=null?`Arena ${esc(r.arenaScore)}`:byPerformance(q)?"未上榜":""].filter(Boolean);
+      const score=r.scoreReference?`指定分 ${esc(r.arenaScore)} · 参照 ${esc(r.scoreReference)}`:
+        r.arenaScore!=null?`Arena ${esc(r.arenaScore)}`:byPerformance(q)?"未上榜":"";
+      const tags=[i>=k?"手选追加":"",score].filter(Boolean);
       return `<li><span>${i+1}. ${esc(r.model)}${tags.length?`<small>${tags.join(" · ")}</small>`:""}</span><b>${esc(usd(r.total))}</b></li>`;
     }).join("")}</ol>
     <p class="small">从 ${q.eligible} 个符合条件的${byPerformance(q)?"上榜":""}模型中自动选出 ${k} 个。${q.expiresAt?`请在 ${new Date(q.expiresAt).toLocaleTimeString("zh-CN",{hour12:false})} 前确认，过期后需重新估价。`:""}实际费用随分词、输出长度、路由和额外推理计费变化。</p>
@@ -169,7 +174,7 @@ function extraPanel(d) {
 }
 function pricePanel(d) {
   return `<div class="pricing">
-    ${byPerformance(d)?`<p class="ranking-note"><b>Arena 评分从高到低</b><br>榜单收录 ${council.ratedCount} 个模型。自动选取有评分且可估价的模型，同分优先低价。${config.topExtras&&!isCouncil(d)?"可手选未上榜的模型。":""}</p>`:""}
+    ${byPerformance(d)?`<p class="ranking-note"><b>议会评分从高到低</b><br>Arena 榜单 ${council.ratedCount} 个模型${config.assignedWeights?`，另有 ${Object.keys(council.weightReferences).length} 个指定权重模型`:""}。自动选取有评分且可估价的模型，同分优先低价。${config.topExtras&&!isCouncil(d)?"可手选未上榜的模型。":""}</p>`:""}
     <div class="price-controls">
       <label>模型数 K<input id="topK" type="number" min="1" step="1" value="${esc(d.topK)}"></label>
       <label>每个模型输出上限（token）<input id="maxTokens" type="number" min="1" max="1000000" step="1" value="${esc(d.maxTokens)}"></label>
@@ -245,7 +250,7 @@ function modelPanel(d) {
   const label=d.agent?"议会成员 · 执行与表决":d.kind==="proposals"?"提案模型":d.kind==="decision"?"表决模型":"参评模型";
   if (d.demo && d.statement) return `<article>${heading("models","模拟议会")}<p>由 ${models.length} 个模拟议席表决，票数和理由均为示例。不会调用 OpenRouter。</p></article>`;
   return `<article>${heading("models",label,`<span class="label" id="modelCount">已选 ${models.length}</span>`)}
-    ${isCouncil(d)?`<p class="small">仅限有议会权重的模型入席。按 Arena 榜单精确匹配 ID，手选和追加也适用。${config.weightedOnly?"":'旧版服务请用手选或正向 Top K。<a href="http://127.0.0.1:8771/#council" target="_blank" rel="noopener">打开新版议会 ↗</a>'}</p>`:""}
+    ${isCouncil(d)?`<p class="small">仅限有议会权重的模型入席。${config.assignedWeights?"GPT-6.3 Astra 按 Fable 系列最高分计权。":"当前服务仅支持 Arena 榜单内的模型，指定权重需使用新版服务。"}${config.weightedOnly?"":'旧版服务请用手选或正向 Top K。<a href="http://127.0.0.1:8771/#council" target="_blank" rel="noopener">打开新版议会 ↗</a>'}</p>`:""}
     ${d.statement?`<label class="paid-only recuse"><input type="checkbox" id="excludeAuthor" ${d.excludeAuthor?"checked":""}>发言模型回避</label>`:""}
     ${d.demo?"":`<label class="all-toggle"><input type="checkbox" id="allModels" ${d.allModels?"checked":""}>
       <span>全量模式 · ${isCouncil(d)?"全部有权重模型":"使用所有模型"}</span></label>
@@ -254,7 +259,7 @@ function modelPanel(d) {
       <label class="all-toggle"><input type="checkbox" id="performanceModels" ${isTop(d)&&byPerformance(d)?"checked":""}>
       <span>正向 Top K · 性能优先</span>${config.performanceTopK?"":'<small class="label">8769</small>'}</label>`}
     ${isTop(d)?pricePanel(d):d.allModels?`<div class="all-summary">${!models.length?"正在读取完整目录…":`<b>${models.length} 个模型</b>${btn("roster","查看名单","link")}`}</div>
-    <p class="small muted">${isCouncil(d)&&d.catalog.length?`已排除 ${d.catalog.filter(id=>!council.hasWeight(id)).length} 个无权重模型。`:""}包含收费模型。最多同时执行 3 个。取消勾选可恢复手选名单。</p>`:
+    <p class="small muted">${isCouncil(d)&&d.catalog.length?`已排除 ${d.catalog.filter(id=>!weighted(id)).length} 个无权重模型。`:""}包含收费模型。最多同时执行 3 个。取消勾选可恢复手选名单。</p>`:
     `<div class="models">${items.map((model,i)=>`<button type="button" class="model ${models.includes(model)?"selected":""}" data-act="model" data-id="${esc(model)}" aria-pressed="${models.includes(model)}">
       ${brand(model,i)}<span><strong>${esc(modelName(model))}</strong><small>${d.demo?"离线示例":esc(model.split("/")[0])}</small></span>
       <i>${models.includes(model)?icon(d.demo?"check":"close",14):""}</i></button>`).join("")}</div>
@@ -265,7 +270,7 @@ function legacyNotice(performance=false) {
   const hash=page==="council"?(motion.kind==="proposals"?"#proposals":"#council"):"#code";
   modal("使用新版工作台",`<p>正向 Top K 按 Arena 性能评分选取模型。当前端口保留原会话和密钥。新版预估价格无需密钥，运行前需单独配置。</p>
     <p><a href="http://127.0.0.1:8771/${hash}${performance?"/performance":""}" target="_blank" rel="noopener">打开 8771 工作台 ↗</a></p>
-    <pre>python -m congress --port 8771</pre>`);
+    <pre>python -m parliament --port 8771</pre>`);
 }
 async function toggleAll(checked) {
   if (!config.council) {$("#allModels").checked=false;legacyNotice();return;}
@@ -399,7 +404,8 @@ const proposalList=run=>council.proposalAgenda(run,limitFor(run.id));
 function weightsNote(rows) {
   const n=rows.filter(r=>council.performance(r.model).score!=null).length;
   const demo=rows[0]?.model.startsWith("demo/");
-  return `<details class="weights-note"><summary>${demo?"演示使用模拟分":rows.length?`Arena 文本榜 · 匹配 ${n} / ${rows.length} 个模型`:"Arena 文本榜"} · 查看权重规则</summary>
+  return `<details class="weights-note"><summary>${demo?"演示使用模拟分":rows.length?`议会权重 · 匹配 ${n} / ${rows.length} 个模型`:"议会权重"} · 查看权重规则</summary>
+    ${!demo&&config.assignedWeights?Object.keys(council.weightReferences).map(id=>`<p>${esc(id)} · ${esc(council.performance(id).label)}。该分数由议会指定，原始榜单保持不变。</p>`).join(""):""}
     <p>按倡议者权重从高到低安排提案。同权保留原名单顺序。全院和各派内部分别按议员权重计票。全院同意权重与支持派系数都过半才通过，弃权和失败不计入。</p>
     <p>权重 = 2 的（分数 − 1300）/ 250 次方，范围为 0.50 到 2.00，保留两位小数。未匹配的模型不能入席。${!config.weightedOnly&&n<rows.length?"旧议会保留当时的票权。":""}</p>
     <p>${demo?"演示分仅用于展示，实际模型使用公开分数。":""}<a href="https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset" target="_blank" rel="noopener">LMArena 文本榜</a> · 2026-11-22 评分 · <a href="https://github.com/KaidevLabs/llm-pareto" target="_blank" rel="noopener">模型映射</a>仅取精确匹配，分数保留一位小数 · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>。文本偏好分仅作参考。</p></details>`;
@@ -463,7 +469,7 @@ async function partySettings() {
   }
   if (!dialog.open||!body.isConnected) return;
   const directory=catalog.length?catalog:council.profileIds;
-  judgeRoster=simulated?[...picked]:(picked.length?picked:directory).filter(council.hasWeight);
+  judgeRoster=simulated?[...picked]:(picked.length?picked:directory).filter(weighted);
   const judges=directory.filter(m=>!m.endsWith(":batch"));
   body.innerHTML=`<div class="line tools"><b>${picked.length?"本次所选":catalog.length?"模型目录":"内置名单"} · ${judgeRoster.length} 个模型</b></div>
     <div class="party-chips">${partyChips(judgeRoster)}</div>
@@ -600,7 +606,7 @@ function statementVote(type, model) {
     return;
   }
   const statement={title,content,topic:task.prompt,background:task.criteria||""};
-  const models=task.demo?config.exampleSeats:task.allModels||isTop(task)?[]:task.models.filter(council.hasWeight);
+  const models=task.demo?config.exampleSeats:task.allModels||isTop(task)?[]:task.models.filter(weighted);
   motion={kind:"decision",source:{id,model,type},prompt:title,criteria:"",demo:task.demo,
     models,statement,excludeAuthor:true};
   if (isTop(task)) Object.assign(motion,council.topSettings(task,512));
@@ -610,7 +616,7 @@ function onProposal() {
   if (!config.council) {legacyNotice();return;}
   const {task,id}=current;
   const row=selectedRow();
-  const full=!!task.allModels&&config.weightedOnly&&task.models.some(council.hasWeight);
+  const full=!!task.allModels&&config.weightedOnly&&task.models.some(weighted);
   motion={kind:"decision",source:{id,model:row.model},prompt:task.prompt,demo:task.demo,
     models:task.allModels||isTop(task)?[]:task.models.filter(id=>task.demo||council.hasWeight),
     allModels:!!full,catalog:full?[...task.models]:[]};
@@ -993,8 +999,8 @@ function follow(run,initialFocus=null,tab="diff") {
 }
 function settings() {
   modal("工作台设置",`<h3>当前代码区</h3><code>${esc(config.root)}</code>
-    <p>切换项目时，在 Congress 目录运行以下命令并打开新端口。</p>
-    <pre>python -m congress "../your-project" --port 8766</pre>
+    <p>切换项目时，在 Parliament 目录运行以下命令并打开新端口。</p>
+    <pre>python -m parliament "../your-project" --port 8766</pre>
     <div class="line"><h3>容器沙箱</h3><div class="grow"></div>${btn("recheck",icon("refresh",15)+"重新检查","link")}</div>
     <p>${esc(config.image)} · ${esc(dockerError||"就绪")}</p>
     <h3>OpenRouter API 密钥</h3>
@@ -1003,10 +1009,10 @@ function settings() {
     <div class="actions">${config.key?btn("clearKey","清除本次密钥","outline"):""}${btn("saveKey","保存到本次会话","primary")}</div>`);
 }
 function help() {
-  modal("使用指南",`<h3>1 · 打开代码区</h3><p>在 Congress 目录用项目路径启动。省略路径时，仅操作内置示例副本。</p>
-    <pre>python -m congress "../your-project"</pre>
+  modal("使用指南",`<h3>1 · 打开代码区</h3><p>在 Parliament 目录用项目路径启动。省略路径时，仅操作内置示例副本。</p>
+    <pre>python -m parliament "../your-project"</pre>
     <h3>2 · 选择文件与模型</h3><p>新版工作台会按任务自动安排新文件和子目录。只需新建时可跳过文件选择。已有文件可以设为可修改或只读。测试及依赖可设为仅沙箱，这些文件不发送给模型。不要选择敏感文件。</p>
-    <p>「正向 Top K」按议会的 Arena 评分从高到低选取有评分的模型，同分优先低价。「最低价 Top K」按本轮预估费用从低到高选取。两者均支持「仅付费模型」，代码评测只按测试通过率评分。</p>
+    <p>「正向 Top K」按议会评分从高到低选取模型，同分优先低价。${config.assignedWeights?"GPT-6.3 Astra 采用 Fable 最高分，费用按 Astra 自身报价计算。":""}「最低价 Top K」按本轮预估费用从低到高选取。两者均支持「仅付费模型」，代码评测只按测试通过率评分。</p>
     <p>选好 Top K 后，点「追加模型」搜索并勾选其他模型，也可以填写完整模型 ID。提案、议会表决和文件夹 Agent 只接受有权重的模型，普通代码评测可以手选未上榜模型。与前 K 名重复时只调用和计费一次。</p>
     <h3>3 · 设置测试</h3><p>每条命令在新的断网 Linux 容器中执行，以退出码 0 为通过。请将依赖预装到镜像，可用 --image 指定镜像。</p>
     <h3>4 · 比较并部署</h3><p>投票阶段各模型匿名评判候选，可能选中自己的方案。没有有效票时只按测试计分。检查差异和失败项，再手动确认部署。</p>
@@ -1053,7 +1059,7 @@ function modelList() {
   const q=$("#modelQuery").value.trim().toLowerCase();
   const d=form();
   $("#catalog").innerHTML=catalog.filter(id=>admitted(d,id)&&!d.models.includes(id)&&!recused(d,id)&&id.toLowerCase().includes(q)).slice(0,80).map(id=>
-    btn("choose",esc(id)+(isCouncil(d)?`<small>权重 ${(council.performance(id).units/100).toFixed(2)}</small>`:icon("plus",15)),"picker",`data-id="${esc(id)}"`)).join("")||
+    btn("choose",esc(id)+(isCouncil(d)?`<small>${council.weightReferences[id]?"指定":""}权重 ${(council.performance(id).units/100).toFixed(2)}</small>`:icon("plus",15)),"picker",`data-id="${esc(id)}"`)).join("")||
     (isCouncil(d)?"<p>没有匹配的有权重模型。请检查完整 ID。</p>":"<p>也可直接输入完整的模型 ID。</p>");
 }
 async function chooseModels() {

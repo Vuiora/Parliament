@@ -1,16 +1,18 @@
-Congress
-Copyright 2026 Vuiora and Congress contributors
+Parliament
+Copyright 2026 Vuiora and Parliament contributors
 
-Congress includes a snapshot of LMArena text ratings in seirei/web/council.js.
+Parliament includes a snapshot of LMArena text ratings in seirei/web/council.js.
 Source: https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
 License: Creative Commons Attribution 4.0 International
 https://creativecommons.org/licenses/by/4.0/
 
-The snapshot uses ratings dated 2026-11-22. Congress retained 125 exact
+The snapshot uses ratings dated 2026-11-22. Parliament retained 125 exact
 OpenRouter model ID matches and rounded ratings to one decimal place.
 The mapping snapshot dated 2026-12-11 comes from Jaime Pascual Torres's
 llm-pareto project, https://github.com/KaidevLabs/llm-pareto.
 Its MIT license is reproduced in docs/llm-pareto-LICENSE.txt.
 
-Congress computes its own voting weights from these ratings. The upstream
-projects do not determine how Congress assigns seats or counts votes.
+Parliament computes its own voting weights from these ratings. It assigns
+openai/gpt-6.3-astra the highest Fable rating for ranking and voting.
+This assignment is a local rule. The upstream projects do not determine
+how Parliament assigns seats or counts votes.
