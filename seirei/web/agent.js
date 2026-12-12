@@ -143,8 +143,8 @@ export function views({esc,btn,icon,parties={}}) {
         ${selected?`<small>${esc(row.option)} · 支持权重 ${(selected.units/100).toFixed(2)} / ${((f.polls?.[row.option]?.total??f.total)/100).toFixed(2)} · ${selected.parties.map(p=>esc(parties[p]||p)).join("、")||"暂无派系过半支持"}</small>`:""}
         ${x.state==="split"?btn("agentResolve","由我裁决终选","outline compact"):""}
       </div>`:""}
-      ${memberDetails(row)}
       ${f?'<div id="agentAssembly"></div>':""}
+      ${memberDetails(row)}
     </div>`;
   }
   function report(run,root,focus) {

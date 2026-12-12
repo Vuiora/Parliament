@@ -267,12 +267,12 @@ export function revisionDraft({task,id}) {
   return draft;
 }
 
-/** One position per model, ordered by angle across concentric semicircles. */
+/** Fill concentric rings in proportion to circumference, clockwise from noon. */
 export function positions(n) {
   if (!n) return [];
-  const count=Math.max(1, Math.round(Math.sqrt(n/5.6)));
-  const step=count>1?152/(count-1):125;
-  const radii=Array.from({length:count},(_,i)=>count===1?218:136+step*i);
+  const count=Math.max(1,Math.round(Math.sqrt(n/10)));
+  const step=Math.min(88,144/Math.max(1,count-1));
+  const radii=Array.from({length:count},(_,i)=>216+step*(i-(count-1)/2));
   const total=radii.reduce((a,b)=>a+b,0);
   let cumulative=0, assigned=0;
   const result=[];
@@ -280,14 +280,14 @@ export function positions(n) {
     cumulative+=radius;
     const seats=Math.round(n*cumulative/total)-assigned;
     assigned+=seats;
-    const sections=seats>=12?4:1;
-    const gap=sections>1?0.68:0;
-    const unit=Math.PI/(seats+(sections-1)*gap);
+    const unit=2*Math.PI/seats;
+    // Bound the diameter by both the distance between rings and the chord
+    // connecting neighboring seats, including the last and first seats.
+    const chord=seats===1?step:2*radius*Math.sin(unit/2);
+    const r=.38*Math.min(step,chord);
     for (let i=0;i<seats;i++) {
-      const aisle=Math.floor((i+.5)*sections/seats);
-      const angle=unit*(i+.5+gap*aisle);
-      result.push({x:320-radius*Math.cos(angle), y:307-radius*Math.sin(angle), angle,
-        r:Math.min(count===1?24:16,step*.39,radius*unit*.39)});
+      const angle=unit*(i+(count>1 ? 0.5 : 0));
+      result.push({x:320+radius*Math.sin(angle),y:320-radius*Math.cos(angle),angle,r,radius});
     }
   }
   return result.sort((a,b)=>a.angle-b.angle);
@@ -324,25 +324,31 @@ export function render(root, rows, focus, remember, modelName, allowStatement=fa
   const points=positions(seats.length);
   root.innerHTML=`<div class="chamber-head"><span class="verdict ${resultStyle}">${result}</span>
     <small>有效票 ${valid} / ${rows.length}${pending?` · 等待 ${pending}`:""}</small></div>
-    <div class="hemicycle">
-      <svg viewBox="0 0 640 320" role="group" aria-label="半圆议席图，${positive} ${yes} 票，${negative} ${no} 票${binary?"":`，弃权 ${abstain} 票`}">
-        <path d="M12 307 A308 308 0 0 1 628 307 L435 307 A115 115 0 0 0 205 307Z" fill="#f6f8fc"/>
-        <path d="M213 307 A107 107 0 0 1 427 307" fill="none" stroke="#e9edf5" stroke-width="2"/>
-        <text class="share-number" x="320" y="269" text-anchor="middle">${percentage}</text>
-        <text class="share-caption" x="320" y="298" text-anchor="middle">${option?"加权得票率":"加权同意率"}</text>
+    <div class="chamber-layout">
+      <svg class="seat-map" viewBox="0 0 640 640" role="group" aria-label="圆形议席图，${positive} ${yes} 票，${negative} ${no} 票${binary?"":`，弃权 ${abstain} 票`}">
+        <circle cx="320" cy="320" r="316" fill="#f7f8fc" stroke="#e9edf5" stroke-width="2"/>
+        ${[...new Set(points.map(p=>p.radius))].map(radius=>
+          `<circle cx="320" cy="320" r="${radius}" fill="none" stroke="#e4e8f2" stroke-width="2"/>`).join("")}
+        <circle cx="320" cy="320" r="104" fill="white" stroke="${valid?colors.no:"#e4e8f2"}" stroke-width="8"/>
+        ${valid?`<circle cx="320" cy="320" r="104" fill="none" stroke="${colors.yes}" stroke-width="8"
+          pathLength="100" stroke-dasharray="${w.percent} 100" transform="rotate(-90 320 320)"/>`:""}
+        <text class="share-number" x="320" y="323" text-anchor="middle">${percentage}</text>
+        <text class="share-caption" x="320" y="359" text-anchor="middle">${option?"加权得票率":"加权同意率"}</text>
         <g class="seat-layer"></g>
       </svg>
-    </div>
-    <div class="weighted-line"><b class="positive">${positive}权重 ${(w.yes/100).toFixed(2)}</b><span>原始${option?"得票率":"同意率"} ${valid?(100*yes/valid).toFixed(1)+"%":"—"}</span><b class="negative">${negative}权重 ${(w.no/100).toFixed(2)}</b></div>
-    <div class="vote-totals ${binary?"binary":""}">
-      <div class="positive"><i></i>${positive} <strong>${yes}</strong></div>
-      ${binary?"":`<div><i></i>弃权 <strong>${abstain}</strong></div>`}
-      <div class="negative"><i></i>${negative} <strong>${no}</strong></div>
-    </div>
-    <div class="chamber-note">${error?`失败 ${error} 席 · `:""}${cancelled?`停止 ${cancelled} 席 · `:""}${pending?`待返回 ${pending} 席 · `:""}${option?"点击议席查看所选方案及理由":"仅同意和否决计入有效票"}</div>
-    <div class="seat-inspector"><div class="line"><b>议席详情</b><select aria-label="查看模型表决理由"></select></div>
-      <div class="seat-info"><b></b><span></span></div><small class="seat-weight"></small>
-      <p></p><button type="button" class="link" hidden data-act="statement" data-type="speech">表决这段发言</button></div>`;
+      <div class="seat-panel">
+        <div class="vote-totals ${binary?"binary":""}">
+          <div class="positive"><span><i></i>${positive}</span><strong>${yes}</strong><small>权重 ${(w.yes/100).toFixed(2)}</small></div>
+          ${binary?"":`<div><span><i></i>弃权</span><strong>${abstain}</strong><small>不计权重</small></div>`}
+          <div class="negative"><span><i></i>${negative}</span><strong>${no}</strong><small>权重 ${(w.no/100).toFixed(2)}</small></div>
+        </div>
+        <div class="weighted-line"><span>原始${option?"得票率":"同意率"}</span><b>${valid?(100*yes/valid).toFixed(1)+"%":"—"}</b></div>
+        <div class="chamber-note">${error?`失败 ${error} 席 · `:""}${cancelled?`停止 ${cancelled} 席 · `:""}${pending?`待返回 ${pending} 席 · `:""}${option?"点击议席查看所选方案及理由":"仅同意和否决计入有效票"}</div>
+        <div class="seat-inspector"><div class="line"><b>议席详情</b><select aria-label="查看模型表决理由"></select></div>
+          <div class="seat-info"><b></b><span></span></div><small class="seat-weight"></small>
+          <p></p><button type="button" class="link" hidden data-act="statement" data-type="speech">表决这段发言</button></div>
+      </div>
+    </div>`;
   const layer=root.querySelector(".seat-layer"), picker=root.querySelector("select");
   const circles=[];
   const fragment=document.createDocumentFragment();

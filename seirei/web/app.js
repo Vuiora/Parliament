@@ -912,6 +912,8 @@ function showDecision() {
   const {task,rows,state}=current;
   const record=voteRecord(current);
   const execution=current.execution, final=execution?.final;
+  const foldBallot=Boolean(execution?.members?.length);
+  const assembly=task.directExecution?"":'<div id="assembly"></div>';
   const blocked=current.veto?.challenged??current.jev?.topics.find(t=>t.id==="motion")?.challenged;
   const logs=new Set([...document.querySelectorAll("[data-log][open]")].map(el=>el.dataset.log));
   const listTop=$(".agent-members")?.scrollTop||0;
@@ -930,15 +932,15 @@ function showDecision() {
       ${task.statement?statementCard(task):""}
       ${record.previous?btn("open","查看原决议","link",`data-id="${esc(record.previous)}"`):""}
       ${task.directExecution?'<p class="authority-note">宪法模式 · 用户直接授权，需求不参与投票。</p>':""}
+      ${foldBallot?"":assembly}
       ${authorityUI?.advisory(current)||""}
       ${current.jev&&current.jev.topics.length?jevUI.result(current):""}
       ${execution?agentUI.report(current,config.root,focused):""}
-      ${task.directExecution?"":`${execution?.members?.length?`<details id="authorization" ${authOpen?"open":""}><summary>查看${task.presidentMode?"咨询":"方案表决"}与各派意见</summary>`:""}
+      ${task.directExecution?"":`${foldBallot?`<details id="authorization" ${authOpen?"open":""}><summary>查看${task.presidentMode?"咨询":"方案表决"}与各派意见</summary>${assembly}`:""}
         ${blocked||task.presidentMode?"":voteSummary(report,record)}
-        <div id="assembly"></div>
         ${blocPanel(report,record)}
         ${weightsNote(rows)}
-        ${execution?.members?.length?"</details>":""}`}
+        ${foldBallot?"</details>":""}`}
     </article>`;
   if ($(".agent-members")) $(".agent-members").scrollTop=listTop;
   for (const el of document.querySelectorAll("[data-log]")) el.open=logs.has(el.dataset.log);

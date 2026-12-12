@@ -1,13 +1,45 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {performance, hasWeight, agenda, weightedVotes, affiliations, division, partyFor, parties,
-  profileIds, adjudicate, revisionDraft, topSettings, proposalAgenda} from "../seirei/web/council.js";
+  profileIds, adjudicate, revisionDraft, topSettings, proposalAgenda, positions} from "../seirei/web/council.js";
 
 const high = "google/gemini-4-carbon";
 const low = "meta-llama/llama-3.2-3b-instruct";
 const missing = "example/no-rating";
 const neutral = "openai/gpt-4o";
 const equal = ["openai/gpt-6-sol","anthropic/claude-haiku-5.5","qwen/qwen3.5-flash-02-23","x-ai/grok-4.3","anthropic/claude-haiku-4.5"];
+
+test("seats fill complete rings clockwise, including the bottom half and closing gap",()=>{
+  assert.deepEqual(positions(0),[]);
+  const cardinal=positions(4).map(p=>[Math.round(p.x),Math.round(p.y)]);
+  assert.deepEqual(cardinal,[[320,104],[536,320],[320,536],[104,320]]);
+  const seats=positions(90);
+  const rings=[144,216,288].map(radius=>seats.filter(p=>p.radius===radius));
+  assert.deepEqual(rings.map(r=>r.length),[20,30,40]);
+  for (const ring of rings) {
+    const step=2*Math.PI/ring.length;
+    ring.forEach((p,i)=>{
+      const next=ring[(i+1)%ring.length];
+      assert.ok(Math.abs((next.angle-p.angle+2*Math.PI)%(2*Math.PI)-step)<1e-10);
+    });
+  }
+});
+
+test("seats never overlap each other, the center label, or the outer border",()=>{
+  for (const n of [1,2,3,6,22,23,62,63,90,200,500,2000]) {
+    const points=positions(n);
+    assert.equal(points.length,n);
+    for (const [i,p] of points.entries()) {
+      const distance=Math.hypot(p.x-320,p.y-320);
+      assert.ok(p.r>0&&distance-p.r>108&&distance+p.r<316);
+      if (i) assert.ok(p.angle>=points[i-1].angle);
+      for (let j=0;j<i;j++) {
+        const q=points[j];
+        assert.ok((p.x-q.x)**2+(p.y-q.y)**2>(p.r+q.r)**2);
+      }
+    }
+  }
+});
 
 test("exact ID lookup distinguishes a real 1.00 weight from an unrated model", () => {
   assert.equal(performance(high).score,1538.9);
