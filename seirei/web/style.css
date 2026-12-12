@@ -360,6 +360,16 @@ pre span { display: block; padding-inline: 10px; }
 .authority-note details { flex: 1 1 190px; min-width: 0; }
 .authority-note .verbatim,.charter .verbatim { max-height: 240px; overflow: auto; padding-block: 12px; }
 .authority-advice { flex-direction: column; align-items: start; gap: 6px; }
+.command-report,.command-plan {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; overflow-wrap: anywhere;
+  text-align: left; padding: 16px; margin-block: 16px; border: 1px solid var(--line); border-radius: 12px;
+}
+.command-report summary { color: var(--purple); cursor: pointer; padding: 5px 0; }
+.command-report details details { padding: 6px 12px; border-top: 1px solid var(--line); }
+.command-report .command-plan { margin: 0; border-color: #dfd9ff; background: #f7f6ff; }
+.command-report .verbatim { color: #404963; max-height: 24em; overflow: auto; }
+.command-conflicts { background: #fff6ed; padding: 10px; border-radius: 9px; }
+.command-conflicts summary { color: #83430f; }
 .charter article { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; overflow-wrap: anywhere; }
 .charter textarea { min-height: 230px; line-height: 1.8; }
 .charter label { margin: 0; font-weight: 600; }

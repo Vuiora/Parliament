@@ -147,18 +147,21 @@ def opening_prompt(task, original):
     """Build the same first step for an actual member and for local price estimates."""
     plan = task["agent"]
     permissions = scope(plan)
-    goal = {k: task[k] for k in ("prompt", "criteria", "statement") if k in task}
+    goal = {k: task[k] for k in ("prompt", "criteria", "statement", "approvedPlan") if k in task}
+    system = SYSTEM if original.folders is None else FOLDER_SYSTEM
+    if "approvedPlan" in goal:
+        system += "\n按用户下令执行的 approvedPlan 实施，提案不能改变命令、授权范围或测试。"
     payload = {"task": goal, "scope": permissions, "contents": {}, "testResults": [],
                "stepsLeftIncludingThis": plan["steps"]}
     if original.folders is None:
-        return SYSTEM, payload
+        return system, payload
     payload["directory"] = directory(original, ".")
     permissions.pop("editable", None)
     if len(original.files) <= 150:
         permissions["files"] = list(original.files)
     else:
         permissions.pop("files", None)
-    return FOLDER_SYSTEM, payload
+    return system, payload
 
 
 def expand_change(item, seen, original):

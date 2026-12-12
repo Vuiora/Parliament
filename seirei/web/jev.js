@@ -1,8 +1,8 @@
-const phases={execution:"议员执行中",initial:"独立表决",veto:"否决方发言",counter:"征集反驳",dialogue:"双方对话",
+const phases={review:"全院讨论",execution:"议员执行中",initial:"独立表决",veto:"否决方发言",counter:"征集反驳",dialogue:"双方对话",
   revote:"全院复投",challenge:"发起质疑",finished:"本题表决完成"};
-const roles={veto:"否决理由",counter:"支持方反驳",reply:"否决方回应",closing:"支持方总结",challenge:"质疑"};
+const roles={review:"提案意见",veto:"否决理由",counter:"支持方反驳",reply:"否决方回应",closing:"支持方总结",challenge:"质疑"};
 const decision={yes:"通过",no:"否决",disputed:"意见分歧",absent:"无有效票"};
-const title=id=>id==="motion"?"原议题":"方案 "+id;
+const title=id=>id==="motion"?"原议题":id.startsWith("C")?"提案 "+id:"方案 "+id;
 const mode=cfg=>cfg.mode==="native"?"原生 Jev 1.14":"各席独立判断";
 
 export function selection(cfg,models) {
@@ -33,11 +33,13 @@ export function views({esc,btn,modelName,parties,weight}) {
     </article>`;
   }
 
-  function confirm(cfg,models,plan,{direct=false,advice=false}={}) {
+  function confirm(cfg,models,plan,{direct=false,advice=false,command=false,check=false}={}) {
+    const n=models.length;
+    const commandMax=n*((check?2:1)+n+requests(n,cfg));
     if (advice) plan=null;
     return `<p><b>${mode(cfg)}</b> · 每 ${cfg.forkEvery} 次决定分支，否决率超过 ${cfg.vetoPercent}% ${advice?"由你决定":"停止该方案"}。每题最多 ${cfg.maxBattles} 场辩论，全院共享发言，按最后一轮计票。</p>
       ${cfg.mode==="native"?"<p>每席的材料、目标和对话会经 OpenRouter 发送给 TypeSafe Jev 判断，按席计费。各席原模型负责发言与执行。</p>":""}
-      <p class="warning">${direct?"首步执行":"首轮判断"} ${models.length} 次。含发言、复投${plan?"、执行与逐案终选":""}，最多 ${requests(models.length,cfg,plan,direct)} 次请求，不含限流重试。请留意多轮费用。</p>`;
+      ${command?`<p class="warning">${n} 席各提一案。${check?"另有每席一次冲突核对，发现问题会暂停。":""}每案全体发言、投票，必要时辩论复投。最多 ${commandMax} 次请求，不含限流重试和后续执行。</p>`:`<p class="warning">${direct?"首步执行":"首轮判断"} ${models.length} 次。含发言、复投${plan?"、执行与逐案终选":""}，最多 ${requests(models.length,cfg,plan,direct)} 次请求，不含限流重试。请留意多轮费用。</p>`}`;
   }
 
   function result(run) {
@@ -60,9 +62,11 @@ export function views({esc,btn,modelName,parties,weight}) {
         ${run.state==="finished"&&!run.task.presidentMode?btn("reconsider","修订复议","primary compact"):""}</div>`:""}
       ${j.topics.map(t=>{
         const feed=j.messages.filter(m=>m.topic===t.id);
+        const reviews=feed.filter(m=>m.role==="review");
         const objections=feed.filter(m=>m.role==="veto");
         return `<div class="jev-topic"><b>${esc(title(t.id))} · ${t.battles.length} / ${cfg.maxBattles} 场辩论</b>
           ${t.challenged&&t.id!=="motion"?`<p class="jev-warning">否决率超过 ${cfg.vetoPercent}%，该方案已停止。${esc(t.question||"")}</p>`:""}
+          ${reviews.length?`<details data-log="${esc(t.id)}-review"><summary>投票前讨论 · 已广播 ${reviews.length} 条意见</summary><div class="jev-feed">${reviews.map(line).join("")}</div></details>`:""}
           ${score(t.rounds[0],0)}
           ${objections.length?`<details data-log="${esc(t.id)}-veto"><summary>否决发言 · 已广播至 ${run.rows.length} 席（${objections.length} 条）</summary>
             <div class="jev-feed">${objections.map(line).join("")}</div></details>`:""}

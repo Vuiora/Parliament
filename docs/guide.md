@@ -49,6 +49,19 @@ python -m parliament "../my-project" --port 8766
 
 接口可从 `GET /api/constitution` 获取 `text` 和 `revision`，以 `POST /api/constitution` 提交这两个字段及 `confirm: true`。清空时另传 `clear: true` 和空正文。任务可传 `constitutionRevision` 校验版本。只有原始用户需求可以用 `presidentMode: true` 发起咨询。通过 `POST /api/advice` 传任务 `id`、`confirm: true` 和 `choice`（采用 `adopt`，放弃 `dismiss`）。继续执行 Agent 则通过 `POST /api/agent` 提交 `id`、`confirm: true` 和 `action: "start"`。
 
+## 命令模式
+
+命令与常驻宪法同级，只适用于本次任务。议会不能否决命令本身或改写宪法。在[命令模式](http://127.0.0.1:8765/#command)中填写目标、验收要求、执行目录和测试，选择有权重的议员。也可使用[正向 Top K](http://127.0.0.1:8765/#command/performance) 或[最低价 Top K](http://127.0.0.1:8765/#command/price) 并追加模型。使用内置项目时，点「命令示例」可体验完整流程。
+
+1. **核对冲突。** 已保存宪法时，每席先检查命令是否与条款直接冲突。任何一席指出冲突或检查失败，流程都会暂停。对照命令、宪法和各席说明后，你可以确认仅本次冲突部分例外，也可以停止命令。模型判断可能有遗漏，确认前请核对原文。离线示例遇到已保存的宪法时，会提示手动核对。
+2. **各自提案。** 全体入选议员各有一次独立提案机会。所有席位完成或报错后，按倡议者权重从高到低逐案审议。每案先征集全院意见并广播，再进行 Jev 二选一表决、否决发言、反驳和复投。提案失败的席位仍可参与表决。
+3. **展示获选提案。** 超过否决阈值 P 或未获双多数的提案会被跳过。首份通过的提案显示原文、作者和权重，其余提案可展开查看。若没有提案通过，流程结束。提案和讨论阶段只向模型发送命令、宪法、背景、授权范围及审议材料，不发送项目文件正文。
+4. **下令执行。** 核对结果，点「下令执行」，再次确认目录、测试和议员名单。原班议员在独立副本中按获选提案执行。测试后全院按原规则终选，查看差异后由你确认写入。如果宪法或项目文件已变化，请重新发出命令。
+
+Top K 只按每席一次提案估算。以 N 席为例，提案需要 N 次请求，有宪法时另需 N 次核对。每份送审提案还会产生 N 次讨论发言与 N 次首轮投票。否决、辩论、复投、执行和终选另外计费。确认页会显示执行前的请求次数上限。
+
+接口使用 `POST /api/runs`，提交 `kind: "decision"`、`commandMode: true`、`prompt`、`models`、`agentGroups`、`agent` 和可选的 `jev`。命令不能同时使用总统模式或引用其他任务作为来源。`autoExecute` 无法跳过等待下令。通过 `POST /api/agent` 提交任务 `id`、`confirm: true` 和 `action`。`exception` 确认本次例外，`dismiss` 结束命令，`start` 仅执行已通过的提案。最终写入沿用 `apply` 和对应的 `previewId`。
+
 ## 正向 Top K 与最低价 Top K
 
 使用默认端口时，可直接打开正向 Top K 的 [模型提案](http://127.0.0.1:8765/#proposals/performance)、[议会表决](http://127.0.0.1:8765/#council/performance)、[代码评测](http://127.0.0.1:8765/#code/performance) 或 [文件夹 Agent](http://127.0.0.1:8765/#agent/performance)。把链接末尾的 `/performance` 换成 `/price` 即可预选最低价模式。打开链接不会发起模型请求。

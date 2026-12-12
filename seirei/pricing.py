@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 from functools import cache
 from pathlib import Path
 
-from .router import (JEV_MODEL, OpenRouter, binary_prompt, chat_messages, decision_prompt,
+from .router import (JEV_MODEL, OpenRouter, binary_prompt, chat_messages, command_mandate, decision_prompt,
                      generation_prompt, json_capable, proposal_prompt, with_constitution)
 
 
@@ -143,7 +143,10 @@ def model_estimate(model, tokens, limit, now):
 def quote(models, task, context, now):
     options = task.get("jev")
     direct = task.get("directExecution")
-    if direct:
+    command = command_mandate(task)
+    if command:
+        args = proposal_prompt(task)
+    elif direct:
         from .agent import opening_prompt
         args = opening_prompt(task, context)
     elif options:
@@ -158,7 +161,7 @@ def quote(models, task, context, now):
         args = proposal_prompt(task)
     else:
         args = generation_prompt(task, context)
-    messages = chat_messages(with_constitution(args[0], task.get("constitution")), args[1])
+    messages = chat_messages(with_constitution(args[0], task.get("constitution"), command), args[1])
     tokens = token_estimate(messages)
     limit, k = (task["agent"]["maxTokens"] if direct else task["maxTokens"]), task["topK"]
     mode = task.get("topKMode", "price")
@@ -216,7 +219,9 @@ def quote(models, task, context, now):
     totals = {key: str(sum(Decimal(row[key]) for row in rows))
               for key in ("input", "output", "request", "total")}
     scope = {}
-    if direct:
+    if command:
+        scope["commandMode"] = True
+    elif direct:
         scope["directExecution"] = True
     elif options:
         scope["jev"] = options["mode"]

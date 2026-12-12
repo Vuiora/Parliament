@@ -51,6 +51,8 @@ SOLUTIONS = {
 
 class Demo:
     def judge(self, model, state, question, mode):
+        if (state["candidate"] or {}).get("kind") == "commandPlan":
+            return "no" if model == "demo/cobalt" and not state["history"] else "yes"
         if state["candidate"]:
             return "yes"
         if model in SEATS:
@@ -62,8 +64,13 @@ class Demo:
         return self.decide(model, state["question"], state["context"])["choice"]
 
     def chat(self, model, system, payload):
+        if payload["stage"] == "check":
+            return {"conflict": "离线演示无法判断自定义宪法，请手动核对本次任务与宪法是否冲突。"}
         stage, state = payload["stage"], payload["state"]
         code = "agent" in state["context"] or "tests" in state["context"]
+        if stage == "review":
+            return {"text": ("用多语言用例验证非英文字符能否保留。", "还应测试连续标点和下划线。",
+                             "建议增加全部字符均为分隔符的边界用例。")[self._speaker_index(model)]}
         if stage == "counter":
             targets = [m for m in state["broadcasts"] if m["role"] == "veto"]
             item = targets[self._speaker_index(model) % len(targets)]
@@ -86,6 +93,9 @@ class Demo:
         return SEATS.index(model) if model in SEATS else OPTIONS["models"].index(model)
 
     def propose(self, model, task):
+        if task.get("commandMode"):
+            return {"title": ("使用 Unicode 正则", "按英文字符筛选", "逐字符处理分隔符")[self._speaker_index(model)],
+                    "content": SOLUTIONS[model][0] + "运行指定的三组测试，检查多语言和边界输入。"}
         title, content = PROPOSALS[model]
         return {"title": title, "content": content}
 

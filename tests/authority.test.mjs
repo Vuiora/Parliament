@@ -2,11 +2,41 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {route,views} from "../seirei/web/authority.js";
 import {views as jev,requests} from "../seirei/web/jev.js";
+import {views as commands} from "../seirei/web/command.js";
 
 const helpers={esc:v=>String(v??"").replaceAll("<","&lt;"),btn:act=>"["+act+"]",icon:()=>""};
 const ui=views(helpers);
 const task={kind:"decision",prompt:"<draft>"};
 const cfg={mode:"member",vetoPercent:50,forkEvery:5,maxBattles:2};
+
+test("a command is distinct from constitutional editing, consultation and direct execution",()=>{
+  const d={...task,commandMode:true,agent:{steps:3}};
+  assert.equal(route(d),"command");
+  assert.match(ui.switchMode(d),/仅本次有效/);
+  assert.doesNotMatch(ui.switchMode(d),/presidentMode/);
+  const html=jev(helpers).confirm(cfg,["a","b"],d.agent,{command:true,check:true});
+  assert.match(html,/2 席各提一案/);
+  assert.match(html,new RegExp("最多 "+(2*(2+2+requests(2,cfg)))+" 次请求"));
+});
+
+test("commands show a separate exception gate and display the actual plan before execution",()=>{
+  const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
+  const run={task:{...task,commandMode:true,agent:{folder:".",checks:[]}},state:"finished",userDecision:"pending",
+    rows:[],execution:{members:[]},jev:{topics:[]},command:{phase:"conflict",checks:{a:{conflict:"<conflict>"}}}};
+  const conflict=controls.report(run);
+  assert.match(conflict,/commandException/);
+  assert.doesNotMatch(conflict,/agentStart|<conflict>/);
+  assert.match(controls.confirm(run,true),/confirmException/);
+  run.command={phase:"approved",checks:{},current:"C1",selected:"C1"};
+  run.task.approvedPlan={title:"提案甲",content:"<plan>"};
+  run.rows=[{model:"a",state:"proposed",planId:"C1",...run.task.approvedPlan}];
+  const ready=controls.report(run);
+  assert.match(ready,/提案甲/);
+  assert.match(ready,/agentStart/);
+  assert.match(ready,/commandDismiss/);
+  assert.doesNotMatch(ready,/commandException|<plan>/);
+  assert.doesNotMatch(controls.report({...run,userDecision:"continue"}),/agentStart|commandDismiss/);
+});
 
 test("default is a local constitution editor, and only an explicit switch consults the chamber",()=>{
   assert.equal(route(task),"constitution");

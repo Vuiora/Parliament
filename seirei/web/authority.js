@@ -1,6 +1,7 @@
 // Only an original user request can enter presidential consultation.
 export function route(d) {
   if (d.kind!=="decision"||d.source) return "task";
+  if (d.commandMode===true) return "command";
   if (d.presidentMode===true) return "advice";
   return d.agent?"direct":"constitution";
 }
@@ -8,6 +9,8 @@ export function route(d) {
 export function views({esc,btn,icon}) {
   function switchMode(d) {
     if (route(d)==="task") return "";
+    if (route(d)==="command") return `<div class="authority-switch"><div><b>命令与宪法同级 · 仅本次有效</b>
+      <p>命令本身不表决。有宪法时，各席先核对冲突。发现问题会暂停，只有你能确认本次例外。</p></div></div>`;
     const agent=Boolean(d.agent);
     return `<div class="authority-switch">
       <div><b>${d.presidentMode?"总统模式":"宪法模式"}</b>

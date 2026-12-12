@@ -25,7 +25,7 @@ export function validate(plan) {
     throw Error("每步输出须为 1 至 65,536 个 token");
 }
 
-export const labels={advisory:"咨询完成，待你决定",dismissed:"用户已停止",pending:"待表决",approved:"已通过，待执行",rejected:"未通过",absent:"无有效票",challenged:"已质疑，待修订",
+export const labels={conflict:"待确认本次例外",advisory:"咨询完成，待你决定",dismissed:"用户已停止",pending:"待表决",approved:"已通过，待执行",rejected:"未通过",absent:"无有效票",challenged:"已质疑，待修订",
   disputed:"授权待裁决",running:"议员执行中",failed:"执行失败",cancelled:"执行已停止",
   selecting:"全院终选中",declined:"终选否决",unresolved:"终选未选出方案",split:"终选待裁决",
   preview:"待确认写入",applied:"已写入",reported:"只读分析完成"};
@@ -162,7 +162,7 @@ export function views({esc,btn,icon,parties={}}) {
       ${preview?`<div class="line tools">${btn("agentApply","核对并写入 "+esc(x.selected),"primary compact")}<small>${a.checks.length?"指定测试全部通过":"未运行测试"} · 尚未写入</small></div>`:""}
       ${x.state==="applied"?`<p class="success">已写入 ${esc(a.folder==="."?root:root+"/"+a.folder)} · ${esc(new Date(x.appliedAt).toLocaleString("zh-CN"))}</p>`:""}
       ${comparison(x,a,focus)}
-      ${done&&!task.demo&&x.state!=="advisory"&&x.state!=="disputed"&&x.state!=="absent"&&x.state!=="challenged"?btn("reconsider",task.directExecution?"调整任务":task.presidentMode?"调整需求并重新咨询":"调整任务并重新表决","link"):""}
+      ${done&&!task.demo&&x.state!=="advisory"&&x.state!=="disputed"&&x.state!=="absent"&&x.state!=="challenged"?btn("reconsider",task.commandMode?"重新发出命令":task.directExecution?"调整任务":task.presidentMode?"调整需求并重新咨询":"调整任务并重新表决","link"):""}
     </section>`;
   }
   function resolution(run) {
@@ -178,7 +178,7 @@ export function views({esc,btn,icon,parties={}}) {
   function confirm(run,root,apply) {
     const {execution:x,task,id}=run,a=task.agent;
     const seats=task.models.length, requests=seats*(a.steps+1);
-    return `${scope(a,root,x)}
+    return `${!apply&&task.approvedPlan?`<h3>${esc(task.approvedPlan.id)} · ${esc(task.approvedPlan.title)}</h3><p class="verbatim">${esc(task.approvedPlan.content)}</p>`:""}${scope(a,root,x)}
       ${apply?`<p>仅写入已采纳的 ${esc(x.selected)}。写入前会复查授权文件是否发生变化。</p>
         <pre>${esc(x.paths.map(path=>((x.folderFiles||a.files).includes(path)?"修改  ":"新建  ")+path).join("\n"))}</pre>${difference(x.diff)}`:
         `<details ${seats<=6?"open":""}><summary>执行与终选名单 · ${seats} 席</summary><pre>${esc(task.models.join("\n"))}</pre></details>
@@ -186,7 +186,7 @@ export function views({esc,btn,icon,parties={}}) {
         <p>${task.constitution?"本次也会发送项目宪法全文。":""}每位议员可按需读取授权文件正文。全院将收到匿名候选差异或报告及测试通过情况。超长候选会标注节选。测试日志和仅测试文件留在本地。</p>
         <p>所有改动只保存在独立副本中。终选通过后仍需你确认写入。</p>`}
       <div class="actions">${btn("close","取消","outline")}${btn(apply?"agentWrite":"agentExecute",
-        apply?"确认写入":"确认执行","primary",`data-id="${esc(id)}" data-preview="${esc(x.previewId)}"`)}</div>`;
+        apply?"确认写入":task.commandMode?"确认下令执行":"确认执行","primary",`data-id="${esc(id)}" data-preview="${esc(x.previewId)}"`)}</div>`;
   }
   return {editor,scope,report,confirm,resolution};
 }

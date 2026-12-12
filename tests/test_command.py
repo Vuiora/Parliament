@@ -1,0 +1,205 @@
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from seirei.engine import ACTIVE, Workbench
+from seirei.pricing import arena_scores
+from seirei.router import OpenRouter
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "project"
+        self.root.mkdir()
+        (self.root / "main.py").write_text("original_content")
+        self.sandbox = Mock()
+        self.sandbox.run.return_value = {"passed": True, "log": "local"}
+        self.app = Workbench(self.root, self.sandbox, "fixture", constitution_db=self.root.parent / "rules.db")
+        self.models = ["seat/a", "seat/b", "seat/c"]
+        self.enterContext(patch.dict(arena_scores(), dict(zip(self.models, [1350, 1450, 1300]))))
+        self.task = {"kind": "decision", "prompt": "增加测试", "commandMode": True,
+                     "models": self.models, "agentGroups": dict.fromkeys(self.models, "build"),
+                     "agent": {"folder": ".", "access": "folder", "checks": ["python verify.py"]}}
+        self.client = Mock()
+        self.client.propose.side_effect = lambda m, _: {"title": m, "content": "实施 " + m}
+        self.client.judge.return_value = "yes"
+        self.client.chat.return_value = {"text": "检查覆盖范围"}
+        self.app.client = Mock(return_value=self.client)
+
+    def save(self, text):
+        return self.app.save_constitution({"confirm": True, "text": text,
+                                           "revision": self.app.constitution.read()["revision"]})
+
+    def wait(self, view, state="finished"):
+        job = self.app.get(view["id"])
+        deadline = time.monotonic() + 5
+        while job.view(short=True)["state"] in ACTIVE:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.005)
+        result = job.view()
+        self.assertEqual(result["state"], state, result.get("error"))
+        return result
+
+    def action(self, view, action, **extras):
+        return self.app.agent_action({"id": view["id"], "action": action, "confirm": True} | extras)
+
+    def test_each_member_proposes_and_receives_discussion_before_any_vote(self):
+        votes = []
+
+        def judge(model, state, question, mode):
+            votes.append((model, state, self.client.propose.call_count))
+            return "no" if state["topic"] == "C1" and model == "seat/c" else "yes"
+
+        self.client.judge.side_effect = judge
+        data = self.task | {"autoExecute": True, "jev": {"vetoPercent": 30}, "approvedPlan": {"id": "fake"}}
+        result = self.wait(self.app.start(data))
+        self.assertEqual({call.args[0] for call in self.client.propose.call_args_list}, set(self.models))
+        self.assertEqual(len(votes), 6)
+        for model, state, completed in votes:
+            self.assertEqual(completed, 3)
+            self.assertIn(state["topic"], ["C1", "C2"])
+            self.assertEqual(state["candidate"]["kind"], "commandPlan")
+            self.assertEqual({msg["model"] for msg in state["broadcasts"] if msg["role"] == "review"},
+                             set(self.models))
+            self.assertNotIn("original_content", str(state))
+        self.assertEqual([r["model"] for r in result["rows"]], ["seat/b", "seat/a", "seat/c"])
+        self.assertTrue(result["jev"]["topics"][0]["challenged"])
+        self.assertEqual(result["command"]["selected"], "C2")
+        self.assertEqual(result["task"]["approvedPlan"]["content"], "实施 seat/a")
+        self.assertFalse(result["task"]["autoExecute"])
+        self.assertEqual(result["userDecision"], "pending")
+        self.sandbox.check.assert_not_called()
+        self.assertEqual(result["execution"]["members"], [])
+        with self.assertRaises(ValueError):
+            self.action(result, "start", confirm=False)
+        self.action(result, "dismiss")
+        with self.assertRaises(ValueError):
+            self.action(result, "start")
+
+    def test_conflict_needs_explicit_one_time_exception_then_separate_execution(self):
+        saved = self.save("禁止新增文件")
+        def chat(m, system, data):
+            if data.get("stage") == "check":
+                return {"conflict": "新增文件" if m=="seat/b" else ""}
+            if "stage" in data:
+                return {"text": "评审"}
+            return {"action": "write", "summary": "验证", "files": [{"path": "verify.py", "content": "pass"}]}
+
+        self.client.chat.side_effect = chat
+        initial = self.wait(self.app.start(self.task | {"commandException": True, "autoExecute": True}))
+        self.assertEqual(initial["command"]["phase"], "conflict")
+        self.assertEqual(len(initial["command"]["checks"]), 3)
+        self.client.propose.assert_not_called()
+        self.client.judge.assert_not_called()
+        for action in ("start", "rule", "resolve", "apply"):
+            with self.assertRaises(ValueError):
+                self.action(initial, action, choice="yes", reason="跳过")
+        with self.assertRaises(ValueError):
+            self.action(initial, "exception", confirm=False)
+        approved = self.wait(self.action(initial, "exception"))
+        self.assertTrue(approved["task"]["commandException"])
+        self.assertEqual(approved["command"]["phase"], "approved")
+        self.sandbox.run.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.action(approved, "exception")
+        finished = self.wait(self.action(approved, "start", approvedPlan={"id": "fake"}))
+        self.assertEqual(finished["execution"]["state"], "preview")
+        self.assertEqual(finished["userDecision"], "continue")
+        self.assertEqual(self.sandbox.run.call_count, 3)
+        self.assertFalse((self.root / "verify.py").exists())
+        tasks = [call.args[2]["task"] for call in self.client.chat.call_args_list if "task" in call.args[2]]
+        self.assertEqual([t["approvedPlan"] for t in tasks], [approved["task"]["approvedPlan"]]*3)
+        self.assertEqual(self.client.judge.call_args.args[1]["context"]["approvedPlan"], tasks[0]["approvedPlan"])
+        self.assertEqual(self.app.constitution.read(), saved)
+        self.assertEqual(self.wait(self.app.start(self.task))["command"]["phase"], "conflict")
+
+    def test_failed_check_and_changed_charter_cannot_resume_silently(self):
+        self.save("提交前需要测试")
+        self.client.chat.side_effect = ValueError("检查不可用")
+        result = self.wait(self.app.start(self.task))
+        self.assertEqual(result["command"]["phase"], "conflict")
+        self.assertIn("error", result["command"]["checks"]["seat/a"])
+        self.save("条款已变化")
+        with self.assertRaisesRegex(ValueError, "宪法已更新"):
+            self.action(result, "exception")
+        self.action(result, "dismiss")
+        self.client.propose.assert_not_called()
+
+    def test_all_plans_vetoed_or_missing_do_not_grant_permission(self):
+        self.client.judge.return_value = "no"
+        for failed in (False, True):
+            if failed:
+                self.client.propose.side_effect = ValueError("未返回方案")
+            result = self.wait(self.app.start(self.task))
+            self.assertEqual(result["command"]["phase"], "unresolved")
+            self.assertEqual(len(result["jev"]["topics"]), 0 if failed else 3)
+            self.assertNotIn("approvedPlan", result["task"])
+            with self.assertRaises(ValueError):
+                self.action(result, "start")
+        self.sandbox.run.assert_not_called()
+
+    def test_command_cannot_be_combined_with_president_or_reused_source(self):
+        for changes in ({"presidentMode": True}, {"commandMode": "yes"}, {"source": {}}, {"agent": None},
+                        {"kind": "proposals"}, {"models": ["unrated/no"]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.app.start(self.task | changes)
+        with self.assertRaises(ValueError):
+            self.app.start({k: v for k, v in self.task.items() if k != "agent"})
+        self.assertEqual(self.app.history(), [])
+
+    def test_cancel_during_deliberation_preserves_no_permission(self):
+        entered, release = threading.Event(), threading.Event()
+        def review(*args):
+            entered.set()
+            release.wait(3)
+            return {"text": "意见"}
+        self.client.chat.side_effect = review
+        view = self.app.start(self.task)
+        self.assertTrue(entered.wait(2))
+        self.app.get(view["id"]).cancel()
+        release.set()
+        self.wait(view, "cancelled")
+        self.client.judge.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.action(view, "start")
+
+    def test_top_k_native_vote_receives_same_command_and_rules(self):
+        del self.app.client
+        self.save("禁止删除原文件")
+        models = [{"id": model, "pricing": {"prompt": "0", "completion": "0"}} for model in self.models]
+        data = self.task | {"topK": 2, "topKMode": "performance", "maxTokens": 1024,
+                            "extraModels": ["seat/c"], "jev": {"mode": "native"}}
+        with patch.object(self.app.prices, "catalog", return_value=models):
+            quote = self.app.estimate(data)
+            self.assertTrue(quote["commandMode"])
+            data.update(models=[row["model"] for row in quote["items"]], quoteId=quote["quoteId"])
+            self.assertEqual(len(data["models"]), 3)
+            with self.assertRaisesRegex(ValueError, "重新估价"):
+                self.app.start(data | {"commandMode": False})
+            def answer(endpoint, body):
+                if endpoint == "decisions":
+                    return {"answers": {"vote": {"type": "choice", "choice": "yes"}}}
+                payload = json.loads(body["messages"][1]["content"])
+                response = ({"conflict": ""} if payload.get("stage")=="check" else
+                            {"text": "可验证"} if "stage" in payload else {"title": "计划", "content": "实施"})
+                return {"choices": [{"message": {"content": json.dumps(response)}}]}
+            with patch.object(OpenRouter, "request", side_effect=answer) as calls:
+                result = self.wait(self.app.start(data))
+        self.assertEqual(result["command"]["phase"], "approved")
+        self.assertEqual(calls.call_count, 12)
+        for call in calls.call_args_list:
+            endpoint, body = call.args
+            raw = json.dumps(body, ensure_ascii=False)
+            self.assertIn("禁止删除原文件", raw)
+            self.assertIn(self.task["prompt"], raw)
+            if endpoint=="decisions":
+                self.assertFalse(json.loads(body["state"])["userCommand"]["exceptionConfirmed"])
+        self.save("新的要求")
+        with self.assertRaisesRegex(ValueError, "宪法已更新"):
+            self.action(result, "start")
