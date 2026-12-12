@@ -74,7 +74,7 @@ export function views({esc,btn,icon,parties={}}) {
       ${picked?permissions(a):'<p class="small">未选择的已有文件不会被读取或修改。</p>'}`}
       <div class="price-controls">
         <label>每席最多步数<input id="agentSteps" type="number" min="1" max="10" value="${esc(a.steps)}"></label>
-        <label>每步输出上限（token）<input id="agentTokens" type="number" min="1" max="65536" value="${esc(a.maxTokens)}"></label>
+        <label>Agent 每步输出上限（token）<input id="agentTokens" type="number" min="1" max="65536" value="${esc(a.maxTokens)}"></label>
       </div>
       <label>指定测试 <small>选填 · 每行一条，最多 8 项</small>
         <textarea id="agentChecks" aria-label="指定测试" rows="2" spellcheck="false" placeholder="python -m unittest discover -v">${esc(a.checks.join("\n"))}</textarea>

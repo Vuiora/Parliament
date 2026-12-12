@@ -55,6 +55,21 @@ const charterNote=()=>authorityUI?.snapshot(config.constitution.text,true)||"";
 const activeState = state => ["running","voting","stopping"].includes(state);
 const form = () => page==="council"?motion:draft;
 const isTop = d => d.topK!==undefined;
+const defaultCommandTokens = 4096;
+const canLimit = d => !d.demo && !directAgent(d) && (isTop(d)||config.customOutputLimit);
+function limitInput(d) {
+  if (!canLimit(d)) return "";
+  const required=d.commandMode||isTop(d);
+  return `<input id="maxTokens" type="number" min="1" max="1000000" step="1" value="${esc(d.maxTokens)}"
+    ${required?"required":'placeholder="留空使用模型默认值"'} ${d.commandMode?'aria-describedby="limitHint"':""}>`;
+}
+function validateLimit() {
+  const field=$("#maxTokens");
+  if (field&&!field.checkValidity()) {
+    field.focus();
+    throw Error("输出上限须为 1 至 1,000,000 之间的整数");
+  }
+}
 const byPerformance = d => d.topKMode==="performance";
 function topLabel(d) {
   const k=d.topK??d.items.length;
@@ -183,7 +198,9 @@ function pricePanel(d) {
     ${byPerformance(d)?`<p class="ranking-note"><b>议会评分从高到低</b><br>Arena 榜单 ${council.ratedCount} 个模型${config.assignedWeights?`，另有 ${Object.keys(council.weightReferences).length} 个指定权重模型`:""}。自动选取有评分且可估价的模型，同分优先低价。${config.topExtras&&!isCouncil(d)?"可手选未上榜的模型。":""}</p>`:""}
     <div class="price-controls">
       <label>模型数 K<input id="topK" type="number" min="1" step="1" value="${esc(d.topK)}"></label>
-      ${directAgent(d)?`<label>Agent 每步上限（token）<input id="stepLimit" disabled value="${esc(d.agent.maxTokens)}"></label>`:`<label>每个模型输出上限（token）<input id="maxTokens" type="number" min="1" max="1000000" step="1" value="${esc(d.maxTokens)}"></label>`}
+      ${directAgent(d)||d.commandMode?`<div class="limit-link"><small>${d.commandMode?"提案与讨论":"Agent 每步"}上限</small>
+        ${btn("editLimit",`<span id="priceLimit">${esc(d.commandMode?d.maxTokens:d.agent.maxTokens)}</span> token · 修改`,"link")}</div>`:
+        `<label>每个模型输出上限（token）${limitInput(d)}</label>`}
     </div>
     <label class="paid-only"><input type="checkbox" id="paidOnly" ${d.paidOnly?"checked":""}>仅付费模型</label>
     ${extraPanel(d)}
@@ -209,7 +226,7 @@ function resetEstimate(d, notice="设置已变更，请重新估价。") {
   $(".launch small").textContent="估价后确认本轮名单";
 }
 function clearTop(d) {
-  for (const key of ["topK","topKMode","maxTokens","paidOnly","extraModels","estimate","pending"]) delete d[key];
+  for (const key of ["topK","topKMode","paidOnly","extraModels","estimate","pending"]) delete d[key];
 }
 function selectTop(d,mode) {
   d.allModels=false;
@@ -219,7 +236,7 @@ function selectTop(d,mode) {
   d.topKMode=mode;
   if (!isTop(d)) Object.assign(d,{
     topK:d.kind==="proposals"?limitFor("default"):3,
-    maxTokens:d.commandMode?1024:d.kind==="decision"?512:d.kind==="proposals"?1024:2048,paidOnly:false
+    maxTokens:d.maxTokens??(d.commandMode?defaultCommandTokens:d.kind==="decision"?512:d.kind==="proposals"?1024:2048),paidOnly:false
   });
 }
 async function estimateCost(d) {
@@ -264,6 +281,7 @@ function modelPanel(d) {
       <span>最低价 Top K · ${d.commandMode?"按提案估价":directAgent(d)?"按执行首步估价":advisory(d)?"按咨询估价":d.agent?"按授权表决估价":"单轮测试"}</span></label>
       <label class="all-toggle"><input type="checkbox" id="performanceModels" ${isTop(d)&&byPerformance(d)?"checked":""}>
       <span>正向 Top K · 性能优先</span>${config.performanceTopK?"":'<small class="label">8769</small>'}</label>`}
+    ${!isTop(d)&&!d.commandMode&&canLimit(d)?`<label class="optional-limit">每个模型输出上限（token）${limitInput(d)}</label>`:""}
     ${isTop(d)?pricePanel(d):d.allModels?`<div class="all-summary">${!models.length?"正在读取完整目录…":`<b>${models.length} 个模型</b>${btn("roster","查看名单","link")}`}</div>
     <p class="small muted">${isCouncil(d)&&d.catalog.length?`已排除 ${d.catalog.filter(id=>!weighted(id)).length} 个无权重模型。`:""}包含收费模型。最多同时执行 3 个。取消勾选可恢复手选名单。</p>`:
     `<div class="models">${items.map((model,i)=>`<button type="button" class="model ${models.includes(model)?"selected":""}" data-act="model" data-id="${esc(model)}" aria-pressed="${models.includes(model)}">
@@ -309,6 +327,7 @@ function payload(d) {
   const {catalog:ignored,estimate,pending,statement,revision,extraModels,...body}=d;
   body.models=activeModels(d);
   if (config.constitution) body.constitutionRevision=config.constitution.revision;
+  if (!canLimit(d)||d.maxTokens==="") delete body.maxTokens;
   if (directAgent(d)&&isTop(d)) body.maxTokens=d.agent.maxTokens;
   if (d.jev) body.jev=jev.selection(d.jev,body.models);
   if (isTop(d)) {
@@ -380,7 +399,7 @@ function agentMeeting(mode,command=false) {
     return;
   }
   const init=()=>({kind:"decision",demo:false,prompt:"",criteria:"",models:[],agent:agent.blank(config.folderAccess)});
-  motion=command?(commandDraft||={...init(),commandMode:true}):(agentDraft||=init());
+  motion=command?(commandDraft||={...init(),commandMode:true,maxTokens:defaultCommandTokens}):(agentDraft||=init());
   if (mode) selectTop(motion,mode);
   motionEditor();
 }
@@ -602,6 +621,7 @@ function motionEditor() {
   } else {
     content=`${heading(propose?"prompt":"vote",command?"下达本次命令":propose?"征集提案":direct?"Agent 任务需求":advice?"提交议会咨询的需求":motion.agent?"待表决的 Agent 任务":"独立议题")}
       <textarea id="question" aria-label="${subject}" maxlength="8000" rows="4" placeholder="${propose?"想让模型解决什么问题？例如，怎样降低代码发布的风险？":motion.agent?"描述任务与预期结果，例如，修复标题转换逻辑，保留中文并合并连续分隔符。":"填写拟采用的完整需求，议员意见仅供参考。"}">${esc(motion.prompt)}</textarea>
+      ${command?commandUI.limitPanel(limitInput(motion)):""}
       ${advice&&!motion.agent?"<p class='small'>咨询不会自动修改宪法。只有你选择采用后，上面的需求才会替换现行全文。背景仅用于咨询。</p>":""}
       <h3>${propose?"背景与提案要求":"背景与判断依据"} <small>选填</small></h3>
       <textarea id="background" aria-label="${propose?"提案要求":"议题背景"}" maxlength="4000" rows="4" placeholder="说明目标、约束和需要权衡的因素…">${esc(motion.criteria)}</textarea>
@@ -686,12 +706,17 @@ function priceRecord(task) {
   const retryOf=task.retryOf||retryParents.get(current.id);
   return (retryOf?`<p class="retry-parent">本轮为单独补试，未改写原任务。${btn("open","返回原任务","link",`data-id="${esc(retryOf)}"`)}</p>`:"")+
       (authorityUI?.snapshot(task.constitution)||"")+
+      (!task.commandMode&&!task.directExecution&&task.maxTokens&&!task.estimate?`<p class="small">每个模型输出上限 · ${esc(task.maxTokens)} token / 次</p>`:"")+
       (task.estimate?`<details class="task price-record"><summary>${topLabel(task)} · ${task.commandMode?"各席提案":task.directExecution?"Agent 首步":task.jev?.mode==="native"?"各席一次发言参考":task.jev?"首轮":task.agent?"仅授权表决":"本轮"}预估 ${esc(usd(task.estimate.total))} USD</summary>
       ${priceSummary(task.estimate)}</details>`:"")+limitBanner(current)+replyBanner(current);
 }
 function replyBanner(run) {
   if (run.task.demo) return "";
+  const checks=Object.entries(run.command?.checks||{}).map(([model,check])=>({model,...check}));
+  const proposalStages=[checks,run.rows,run.command?.seats,run.jev?.errors?.filter(e=>/^C\d+$/.test(e.topic))];
+  const truncated=run.command&&proposalStages.some(rows=>rows?.some(r=>r.replyIssue==="length"));
   const stages=[
+    ["宪法核对",checks],["提案表决",run.command?.seats],["议会发言",run.jev?.errors],
     [run.task.commandMode?"命令提案":run.task.presidentMode?"总统咨询":run.execution?"授权表决":run.task.kind==="decision"?"议题表决":run.task.kind==="proposals"?"提案":"代码生成",run.rows],
     ["执行",run.execution?.members],["终选",run.execution?.final?.rows],["互评",run.ballots]
   ];
@@ -714,7 +739,9 @@ function replyBanner(run) {
       ${!config.jsonReplies?`<a href="http://127.0.0.1:8771/${entry}" target="_blank" rel="noopener">打开新版工作台 ↗</a>`:""}</div>
     <p>${esc(summary)}。${run.task.kind==="decision"?"无效选票不计入同意或否决。":""}格式错误不会自动重发。</p>
     ${counts.has("legacy")?`<p>旧版未记录具体原因，无法区分截断、空回复与格式错误。新版会分类显示，原任务和密钥留在当前端口。</p>`:""}
-    ${counts.has("length")?'<p>可缩短任务说明或调高对应阶段的输出上限。调整后请重新核对费用。</p>':""}
+    ${truncated&&canLimit(run.task)?`<p>可调高提案与讨论上限后重新征集。新一轮需要单独确认，原任务不受影响。</p>
+      ${btn("reviseLimit","调整上限并新建命令草稿","outline compact")}`:
+      counts.has("length")?'<p>可缩短任务说明或调高对应阶段的输出上限。调整后请重新核对费用。</p>':""}
     ${run.execution&&run.rows.some(r=>r.replyIssue||r.error==="模型未返回完整的 JSON 对象")?'<p>授权通过后，全体议员仍参与执行和终选。启动前请核对名单与请求数。</p>':""}
     <details id="replyDetails" ${$("#replyDetails")?.open?"open":""}><summary>查看各阶段与模型</summary><pre>${esc(lines.join("\n"))}</pre></details>
   </div>`;
@@ -893,6 +920,7 @@ async function recordRuling(id) {
 function reconsider() {
   motion=council.revisionDraft(current);
   const task=current.task;
+  if (task.maxTokens) motion.maxTokens=task.maxTokens;
   if (authority&&task.source) {
     // Reconsider the same model material. Only the user-supplied criteria may change.
     Object.assign(motion,{source:task.source,statement:task.statement,prompt:task.prompt,
@@ -902,7 +930,12 @@ function reconsider() {
   if (current.task.jev) motion.jev=structuredClone(current.task.jev);
   if (current.execution) {
     motion.agent=structuredClone(current.task.agent);
-    if (task.commandMode) { motion.commandMode=true; commandDraft=motion; }
+    if (task.commandMode) {
+      motion.commandMode=true;
+      motion.maxTokens??=defaultCommandTokens;
+      if (task.allModels) Object.assign(motion,{allModels:true,catalog:[...task.models]});
+      commandDraft=motion;
+    }
     else if (!motion.source) agentDraft=motion;
   } else if (!motion.source) decisionDraft=motion;
   motionEditor();
@@ -1196,6 +1229,7 @@ function confirmRun() {
   const direct=directAgent(d), advice=advisory(d), command=d.commandMode;
   modal(command?"确认发出本次命令":direct?"确认直接执行":advice?"确认征求意见":propose?"确认生成提案":decision?"确认发起表决":"确认发起评测",`<p class="${d.allModels?"warning":""}">${d.allModels?"全量模式包含收费模型，费用可能较高。":""}${d.jev?`通过 OpenRouter 召集 ${models.length} 席。`:`向 OpenRouter 的 ${models.length} 个模型计划发送 ${requestCount(d)} 次请求。${config.backoff?`计入限流重试，最多尝试 ${requestCount(d)*3} 次。`:""}`}请确认不含敏感信息。</p>
     ${config.constitution?.text?`<p>本次会一并发送已生效的宪法全文。</p>${authorityUI.snapshot(config.constitution.text)}`:""}
+    ${canLimit(d)&&d.maxTokens?`<p>${command?"提案与讨论":"每个模型"}输出上限 · ${esc(d.maxTokens)} token / 次</p>`:""}
     ${d.jev?jevUI.confirm(d.jev,models,d.agent,{direct,advice,command,check:!!config.constitution?.text}):""}
     ${propose?`<h3>提案主题和要求</h3><p>${esc(d.prompt)}</p><p>${esc(d.criteria)}</p><p>${isTop(d)?`${models.length} 个模型对应 ${models.length} 个倡议名额。`:""}本轮只生成提案。表决需另行确认。</p>`:
     d.statement?`${statementCard(d)}<p>${esc(d.criteria)}</p><p>${d.excludeAuthor?"发言模型回避。":"允许发言模型参与表决。"}发送原主题、背景、原文和表决要求，隐去发言模型名。</p>`:
@@ -1331,7 +1365,7 @@ document.addEventListener("input",e=>{
     if (id==="agentSteps") plan.steps=value===""?"":Number(value);
     if (id==="agentTokens") {
       plan.maxTokens=value===""?"":Number(value);
-      if ($("#stepLimit")) $("#stepLimit").value=value;
+      if (directAgent(motion)&&$("#priceLimit")) $("#priceLimit").textContent=value;
     }
     resetEstimate(motion);
     if (id==="agentFolder"||id==="agentAccess") redraw();
@@ -1362,7 +1396,10 @@ document.addEventListener("input",e=>{
     resetEstimate(d);
     return;
   }
-  if (id==="maxTokens") form().maxTokens=value===""?"":Number(value);
+  if (id==="maxTokens") {
+    form().maxTokens=value===""?"":Number(value);
+    if ($("#priceLimit")) $("#priceLimit").textContent=value;
+  }
   if (id==="paidOnly") form().paidOnly=e.target.checked;
   if (["maxTokens","paidOnly","question","background","prompt","criteria"].includes(id)||dataset.check) {
     resetEstimate(form());
@@ -1468,6 +1505,21 @@ document.addEventListener("click",async e=>{
       case "ruling":rulingDialog();break;
       case "rule":await recordRuling(id);break;
       case "reconsider":reconsider();break;
+      case "presetLimit":{
+        const input=$("#maxTokens");
+        input.value=id;
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+        break;
+      }
+      case "reviseLimit":
+      case "editLimit":{
+        if (act==="reviseLimit") reconsider();
+        const input=$(directAgent(form())?"#agentTokens":"#maxTokens");
+        input.scrollIntoView({block:"center"});
+        input.focus();
+        input.select();
+        break;
+      }
       case "inspectGroups":{
         const panel=$(".party-breakdown");
         panel.querySelectorAll("details").forEach(item=>{item.open=true;});
@@ -1482,7 +1534,7 @@ document.addEventListener("click",async e=>{
         const d=form();
         if (d.agent) agent.validate(d.agent);
         if (!Number.isSafeInteger(d.topK)||d.topK<1) throw Error("K 须为正整数");
-        if (!Number.isInteger(d.maxTokens)||d.maxTokens<1||d.maxTokens>1000000) throw Error("请检查每个模型的输出上限");
+        validateLimit();
         await estimateCost(d);break;
       }
       case "roster":modal("全量模型名单",`<p>已选 ${activeModels(form()).length} 个模型</p><pre>${esc(activeModels(form()).join("\n"))}</pre>`);break;
@@ -1584,6 +1636,7 @@ document.addEventListener("click",async e=>{
         else form().models.push(id);
         redraw();break;
       case "start":
+        validateLimit();
         if (form().jev&&[...document.querySelectorAll("[data-jev]")].some(input=>!input.reportValidity())) break;
         if (page==="council"&&motion.kind==="proposals"&&!$("#sponsors").reportValidity()) break;
         if (!activeModels(form()).length) throw Error("请至少选择一个模型");

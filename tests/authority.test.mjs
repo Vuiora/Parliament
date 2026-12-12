@@ -19,6 +19,20 @@ test("a command is distinct from constitutional editing, consultation and direct
   assert.match(html,new RegExp("最多 "+(2*(2+2+requests(2,cfg)))+" 次请求"));
 });
 
+test("the command limit is separate from the execution budget and respects older services",()=>{
+  const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
+  const input='<input id="maxTokens" value="6000">';
+  assert.match(controls.limitPanel(input),/提案与讨论输出上限/);
+  assert.ok(controls.limitPanel(input).includes(input));
+  assert.match(controls.limitPanel(input),/presetLimit/);
+  assert.match(controls.limitPanel(""),/仅支持在 Top K/);
+  assert.doesNotMatch(controls.limitPanel(""),/presetLimit|maxTokens/);
+  const report=controls.report({task:{commandMode:true,maxTokens:6000,agent:{maxTokens:12000}},
+    state:"running",command:{phase:"proposing",checks:{}},rows:[],jev:{topics:[]}});
+  assert.match(report,/提案与讨论 · 6000 token/);
+  assert.match(report,/执行与终选 · 12000 token/);
+});
+
 test("commands show a separate exception gate and display the actual plan before execution",()=>{
   const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
   const run={task:{...task,commandMode:true,agent:{folder:".",checks:[]}},state:"finished",userDecision:"pending",

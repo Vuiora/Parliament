@@ -92,7 +92,9 @@ class CommandTests(unittest.TestCase):
             return {"action": "write", "summary": "验证", "files": [{"path": "verify.py", "content": "pass"}]}
 
         self.client.chat.side_effect = chat
-        initial = self.wait(self.app.start(self.task | {"commandException": True, "autoExecute": True}))
+        data = self.task | {"commandException": True, "autoExecute": True, "maxTokens": 6800,
+                            "agent": self.task["agent"] | {"maxTokens": 12288}}
+        initial = self.wait(self.app.start(data))
         self.assertEqual(initial["command"]["phase"], "conflict")
         self.assertEqual(len(initial["command"]["checks"]), 3)
         self.client.propose.assert_not_called()
@@ -109,6 +111,7 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.action(approved, "exception")
         finished = self.wait(self.action(approved, "start", approvedPlan={"id": "fake"}))
+        self.assertEqual([c.args[0] for c in self.app.client.call_args_list], [6800, 6800, 12288])
         self.assertEqual(finished["execution"]["state"], "preview")
         self.assertEqual(finished["userDecision"], "continue")
         self.assertEqual(self.sandbox.run.call_count, 3)
@@ -169,19 +172,70 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.action(view, "start")
 
+    def test_manual_and_full_chamber_limits_reach_each_chat_and_preserve_history(self):
+        del self.app.client
+        self.app.catalog = tuple(self.models)
+        self.save("先评审")
+
+        def answer(endpoint, body):
+            payload = json.loads(body["messages"][1]["content"])
+            if payload.get("stage") == "check":
+                response = {"conflict": ""}
+            elif "decision" in payload:
+                response = {"choice": "通过"}
+            elif "stage" in payload:
+                response = {"text": "可验证"}
+            elif body["max_tokens"] == 1024:
+                return {"choices": [{"finish_reason": "length", "message": {"content": "{"}}]}
+            else:
+                response = {"title": "方案", "content": "实施"}
+            return {"choices": [{"message": {"content": json.dumps(response)}}]}
+
+        for full in (False, True):
+            data = self.task | {"allModels": full, "confirmedCount": len(self.models)}
+            for limit in (1024, 6789):
+                with patch.object(OpenRouter, "request", side_effect=answer) as calls:
+                    run = self.wait(self.app.start(data | {"maxTokens": limit}))
+                self.assertEqual(run["task"]["maxTokens"], limit)
+                self.assertEqual(run["task"]["agent"]["maxTokens"], 4096)
+                self.assertEqual(calls.call_count, (2 if limit == 1024 else 4)*len(self.models))
+                for call in calls.call_args_list:
+                    self.assertEqual(call.args[1]["max_tokens"], limit)
+                if limit == 1024:
+                    original = run["id"]
+                    self.assertEqual(run["command"]["phase"], "unresolved")
+                    self.assertTrue(all(row["replyIssue"] == "length" for row in run["rows"]))
+                else:
+                    self.assertEqual(run["command"]["phase"], "approved")
+                    self.assertEqual(run["userDecision"], "pending")
+                    self.assertEqual(self.app.get(original).task["maxTokens"], 1024)
+        self.sandbox.check.assert_not_called()
+
+    def test_invalid_limit_rejected_before_any_request(self):
+        self.app.catalog = tuple(self.models)
+        for full in (False, True):
+            for limit in (None, True, 0, -1, 3.5, "4096", 1_000_001):
+                with self.subTest(full=full, limit=limit), self.assertRaisesRegex(ValueError, "输出上限"):
+                    self.app.start(self.task | {"allModels": full, "confirmedCount": len(self.models),
+                                                "maxTokens": limit})
+        self.app.client.assert_not_called()
+
     def test_top_k_native_vote_receives_same_command_and_rules(self):
         del self.app.client
         self.save("禁止删除原文件")
         models = [{"id": model, "pricing": {"prompt": "0", "completion": "0"}} for model in self.models]
-        data = self.task | {"topK": 2, "topKMode": "performance", "maxTokens": 1024,
+        data = self.task | {"topK": 2, "topKMode": "performance", "maxTokens": 8192,
                             "extraModels": ["seat/c"], "jev": {"mode": "native"}}
         with patch.object(self.app.prices, "catalog", return_value=models):
             quote = self.app.estimate(data)
             self.assertTrue(quote["commandMode"])
+            self.assertEqual(quote["maxTokens"], 8192)
             data.update(models=[row["model"] for row in quote["items"]], quoteId=quote["quoteId"])
             self.assertEqual(len(data["models"]), 3)
             with self.assertRaisesRegex(ValueError, "重新估价"):
                 self.app.start(data | {"commandMode": False})
+            with self.assertRaisesRegex(ValueError, "重新估价"):
+                self.app.start(data | {"maxTokens": 1024})
             def answer(endpoint, body):
                 if endpoint == "decisions":
                     return {"answers": {"vote": {"type": "choice", "choice": "yes"}}}
@@ -200,6 +254,8 @@ class CommandTests(unittest.TestCase):
             self.assertIn(self.task["prompt"], raw)
             if endpoint=="decisions":
                 self.assertFalse(json.loads(body["state"])["userCommand"]["exceptionConfirmed"])
+            else:
+                self.assertEqual(body["max_tokens"], 8192)
         self.save("新的要求")
         with self.assertRaisesRegex(ValueError, "宪法已更新"):
             self.action(result, "start")

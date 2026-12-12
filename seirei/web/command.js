@@ -4,6 +4,14 @@ const phases={checking:"核对命令与宪法",conflict:"等待确认本次例�
 
 export function views({esc,btn,modelName,weight}) {
   const name=m=>esc(modelName(m));
+  function limitPanel(input) {
+    if (!input) return `<p class="small">当前服务仅支持在 Top K 下设置提案与讨论上限。手选和全量模式使用模型默认值。</p>`;
+    return `<div class="command-limit">
+      <label for="maxTokens">提案与讨论输出上限（token）</label>
+      <div class="line">${input}${[2048,4096,8192].map(n=>btn("presetLimit",n,"outline compact",`data-id="${n}"`)).join("")}</div>
+      <small id="limitHint">此上限适用于每席的单次回复，包括宪法核对、提案和讨论。调高可能增加费用。执行与终选使用 Agent 每步上限。</small>
+    </div>`;
+  }
   function conflicts(command) {
     return Object.entries(command.checks).filter(([,c])=>c.conflict||c.error).map(([model,c])=>
       `<p><b>${name(model)}</b> · ${esc(c.error?"核对失败，需手动检查。"+c.error:c.conflict)}</p>`).join("");
@@ -22,6 +30,7 @@ export function views({esc,btn,modelName,weight}) {
       <div class="line tools"><span class="label">本次命令</span><b>${stage}</b><div class="grow"></div>
         <small>${command.phase==="checking"?`已核对 ${Object.keys(command.checks).length}`:`已提案 ${proposals}`} / ${rows.length} 席</small></div>
       ${run.error?`<p class="warning">${esc(run.error)}</p>`:""}
+      ${task.demo?"":`<p class="small">提案与讨论 · ${task.maxTokens?esc(task.maxTokens)+" token / 次":"模型默认"}　执行与终选 · ${esc(task.agent.maxTokens)} token / 次</p>`}
       ${command.phase==="unresolved"?`<p>${esc(run.execution.error)}</p>`:""}
       ${issues?`<details class="command-conflicts" ${pending&&!plan?"open":""}><summary>${task.commandException?"你已确认仅本次例外":"请核对可能的冲突或未完成的检查"}</summary>${issues}</details>`:""}
       ${current?`<div class="command-plan"><b>${plan?"获选提案":"审议提案"} ${esc(current.planId)} · ${esc(current.title)}</b>
@@ -52,5 +61,5 @@ export function views({esc,btn,modelName,weight}) {
       <div class="actions">${btn("close","取消","outline")}${btn(exception?"confirmException":"confirmDismiss",
         exception?"确认本次例外并征集提案":"确认停止","primary",`data-id="${esc(run.id)}"`)}</div>`;
   }
-  return {report,confirm};
+  return {limitPanel,report,confirm};
 }

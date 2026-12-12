@@ -63,7 +63,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "agent": True, "councilAgent": True, "autoCreate": True, "folders": folders,
                                         "folderAccess": True, "weightedOnly": True, "jev": DEFAULTS,
                                         "assignedWeights": True, "constitution": app.constitution.read(), "commandMode": True,
-                                        "timeout": app.sandbox.timeout, "key": bool(app.key),
+                                        "customOutputLimit": True, "timeout": app.sandbox.timeout, "key": bool(app.key),
                                         "demo": OPTIONS if app.allow_demo else None,
                                         "history": app.history(), "writeHeader": WRITE_HEADER,
                                         "council": True, "pricing": True, "proposals": True, "backoff": True,

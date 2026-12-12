@@ -10,7 +10,7 @@ from datetime import datetime
 from .demo import Demo, MOTION, OPTIONS, SEATS, SOLUTIONS, TOPIC
 from .constitution import Constitution
 from . import agent, factions, jev
-from .pricing import PriceSheet, has_weight, require_weights, top_settings
+from .pricing import PriceSheet, has_weight, output_limit, require_weights, top_settings
 from .limits import RequestGate
 from .project import Snapshot
 from .router import OpenRouter, ReplyError, command_mandate
@@ -47,7 +47,10 @@ def selection(data, allow_demo, catalog=()):
             raise ValueError("请使用有效的模型 ID，例如 provider/model")
     if len(set(models)) != len(models):
         raise ValueError("请勿重复选择模型")
-    return {"demo": demo, "models": list(models), "allModels": full}
+    chosen = {"demo": demo, "models": list(models), "allModels": full}
+    if not demo and "maxTokens" in data:
+        chosen["maxTokens"] = output_limit(data["maxTokens"])
+    return chosen
 
 
 def validate(data, allow_demo, catalog=()):

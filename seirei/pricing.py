@@ -54,8 +54,14 @@ def require_weights(models):
             raise ValueError(f"{model} 未设议会权重，请选择有 Arena 评分或指定权重的模型")
 
 
+def output_limit(value):
+    if type(value) is not int or not 1 <= value <= 1_000_000:
+        raise ValueError("每个模型的输出上限须为 1 至 1,000,000 个 token")
+    return value
+
+
 def top_settings(data):
-    k, limit = data.get("topK"), data.get("maxTokens")
+    k = data.get("topK")
     mode = data.get("topKMode", "price")
     if mode not in ("price", "performance"):
         raise ValueError("请选择最低价或正向 Top K")
@@ -63,8 +69,7 @@ def top_settings(data):
         raise ValueError("Top K 为单轮模式，不能与示例、全量或互评同时启用")
     if type(k) is not int or k < 1:
         raise ValueError("K 必须是正整数")
-    if type(limit) is not int or not 1 <= limit <= 1_000_000:
-        raise ValueError("每个模型的输出上限须为 1 至 1,000,000 个 token")
+    limit = output_limit(data.get("maxTokens"))
     if type(data.get("paidOnly", False)) is not bool:
         raise ValueError("仅付费模型设置无效")
     extras = data.get("extraModels", [])

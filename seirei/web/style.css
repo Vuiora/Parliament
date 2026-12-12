@@ -255,6 +255,15 @@ pre span { display: block; padding-inline: 10px; }
 .price-controls { display: grid; grid-template-columns: 2fr 3fr; gap: 10px; }
 .price-controls label { font-size: 13px; color: #515b73; }
 .price-controls input { margin-top: 5px; padding: 8px 10px; font-size: 14px; color: var(--ink); }
+.command-limit { display: grid; gap: 8px; margin-top: 14px; }
+.command-limit label { font-size: 14px; font-weight: 600; }
+.command-limit .line { flex-wrap: wrap; gap: 6px; }
+.command-limit input { flex: 1 1 112px; min-width: 96px; max-width: 180px; padding: 8px 10px; }
+.command-limit small { line-height: 1.65; }
+.limit-link { display: grid; gap: 4px; align-content: end; }
+.limit-link button { justify-content: start; padding-block: 8px; }
+.optional-limit { display: block; font-size: 13px; margin-block: 10px; }
+.optional-limit input { margin-top: 5px; }
 .paid-only { display: flex; gap: 8px; align-items: center; cursor: pointer; font-size: 13px; }
 .paid-only input { width: 16px; height: 16px; margin: 0; accent-color: var(--purple); }
 .extra-panel { padding: 10px 12px; border-radius: 9px; background: #f7f7fc; }
