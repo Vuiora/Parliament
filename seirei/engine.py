@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from .demo import Demo, MOTION, OPTIONS, SEATS, SOLUTIONS, TOPIC
-from . import agent, factions
+from . import agent, factions, jev
 from .pricing import PriceSheet, has_weight, require_weights, top_settings
 from .limits import RequestGate
 from .project import Snapshot
@@ -201,6 +201,10 @@ class Decision(Job):
         super().__init__(task, provider)
         self.context = context
         self.agent = None
+        self.debate = None
+        if "jev" in task:
+            self.debate = jev.Debate(task, context, self.lock, self.stopped, failure)
+            self.info["jev"] = self.debate.info
 
     def view(self, short=False, focus=None):
         if short or not self.agent:
@@ -226,6 +230,24 @@ class Decision(Job):
                 row.update(state="error", **failure(exc))
 
     def process(self):
+        if self.debate:
+            topic = self.debate.run(self.provider, self.rows)
+            with self.lock:
+                if self.stopped.is_set():
+                    return
+                if self.agent:
+                    if topic["challenged"]:
+                        self.agent.info.update(outcome="challenged", state="challenged")
+                    else:
+                        self.agent.decide(self.rows)
+                if not self.agent or self.agent.info["state"] != "approved":
+                    self.info["state"] = "finished"
+                    return
+                self.agent.begin()
+                if isinstance(self.provider, OpenRouter):
+                    self.provider.max_tokens = self.agent.plan["maxTokens"]
+            self.execute_agent(self.provider, self.sandbox)
+            return
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(self.cast, self.rows))
         with self.lock:
@@ -237,7 +259,7 @@ class Decision(Job):
     def execute_agent(self, provider, sandbox):
         try:
             digest = sandbox.check() if self.agent.plan["checks"] else None
-            self.agent.execute(provider, sandbox, digest, self.lock, self.stopped, failure)
+            self.agent.execute(provider, sandbox, digest, self.lock, self.stopped, failure, self.debate)
         except Exception as exc:
             with self.lock:
                 self.agent.info.update(state="failed", error=describe(exc))
@@ -461,6 +483,14 @@ class Workbench:
         return task | {"kind": "decision"}, context
 
     def prepare(self, data):
+        task, context = self._prepare(data)
+        if "jev" in data:
+            if task.get("kind") != "decision":
+                raise ValueError("Jev 仅用于议会表决")
+            task["jev"] = jev.settings(data["jev"])
+        return task, context
+
+    def _prepare(self, data):
         kind = data.get("kind", "code")
         if kind not in ("code", "decision", "proposals"):
             raise ValueError("未知任务类型")
@@ -525,6 +555,8 @@ class Workbench:
 
     def prepare_retry(self, data):
         previous = self.get(field(data.get("retryOf"), 64, "原任务编号"))
+        if "jev" in previous.task:
+            raise ValueError("Jev 复议须保留完整议题并重新表决，不能单席补票")
         if "agent" in previous.task or "agent" in data:
             raise ValueError("Agent 任务请按完整授权范围重新表决，不能用补试代替原决议")
         if previous.task["demo"] or previous.info["state"] in ACTIVE or data.get("demo"):
@@ -586,9 +618,15 @@ class Workbench:
             if task.get("kind") == "proposals":
                 run = Proposals(task, provider)
             elif task.get("kind") == "decision":
+                if "jev" in task:
+                    if "agent" in task and not demo and data.get("autoExecute") is not True:
+                        raise ValueError("请先确认通过后自动执行的范围、测试与模型调用")
+                    task["agentGroups"] = jev.groups_for(task, data.get("agentGroups"))
                 run = Decision(task, context, provider)
                 if "agent" in task:
-                    task["agentGroups"] = agent.roster(task["models"], data.get("agentGroups"), demo)
+                    if "jev" not in task:
+                        task["agentGroups"] = agent.roster(task["models"], data.get("agentGroups"), demo)
+                    run.sandbox = self.sandbox
                     run.agent = agent.Session(self.root, task, agent.snapshot(self.root, task["agent"]))
                     run.info["execution"] = run.agent.info
             else:

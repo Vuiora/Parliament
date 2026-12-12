@@ -25,7 +25,7 @@ export function validate(plan) {
     throw Error("每步输出须为 1 至 65,536 个 token");
 }
 
-export const labels={pending:"待表决",approved:"已通过，待执行",rejected:"未通过",absent:"无有效票",
+export const labels={pending:"待表决",approved:"已通过，待执行",rejected:"未通过",absent:"无有效票",challenged:"已质疑，待修订",
   disputed:"授权待裁决",running:"议员执行中",failed:"执行失败",cancelled:"执行已停止",
   selecting:"全院终选中",declined:"终选否决",unresolved:"终选无有效票",split:"终选待裁决",
   preview:"待确认写入",applied:"已写入",reported:"只读分析完成"};
@@ -116,26 +116,27 @@ export function views({esc,btn,icon,parties={}}) {
     const complete=members.filter(m=>["eligible","failed","cancelled"].includes(m.state)).length;
     const count=new Set(members.map(m=>m.option).filter(Boolean)).size;
     const scores=f?.scores;
-    const share=s=>s&&f.total?(100*s.units/f.total).toFixed(1)+"%":"—";
-    const partiesFor=s=>s&&f.active?s.parties.length+" / "+f.active:"—";
-    const selected=scores?.[row.option];
+    const share=(s,poll=f)=>s&&poll.total?(100*s.units/poll.total).toFixed(1)+"%":"—";
+    const partiesFor=(s,poll=f)=>s&&poll.active?s.parties.length+" / "+poll.active:"—";
+    const selected=scores?.[row.option]||f?.polls?.[row.option]?.scores.yes;
     const picked=x.selected&&x.selected!=="reject";
     return `<div class="agent-compare">
       <div class="line tools"><b>独立副本 · 完成 ${complete} / ${members.length}</b><div class="grow"></div>
         <small>${eligible} 席合格${f?` · ${count} 份候选`:""}</small></div>
       <div class="agent-grid agent-titles"><span>议员与方案</span><span>测试</span><span>权重占比</span><span>支持派系</span></div>
       <div class="agent-members">${members.map(m=>{
-        const score=scores?.[m.option];
+        const poll=f?.polls?.[m.option];
+        const score=scores?.[m.option]||poll?.scores.yes;
         return btn("focus",`<span><strong>${esc(m.model)}</strong><small>${esc(m.option||progress[m.state])}${picked&&m.option===x.selected?" · 已采纳":""}${score?` · ${score.votes} 票`:""}</small></span>
           <span>${plan.checks.length?m.tests.filter(t=>t.passed).length+" / "+plan.checks.length:"—"}</span>
-          <span>${share(score)}</span><span>${partiesFor(score)}</span>`,
+          <span>${share(score,poll)}</span><span>${partiesFor(score,poll)}</span>`,
           `agent-grid ${row===m?"chosen":""}`,`data-id="${esc(m.model)}" aria-pressed="${row===m}"`);
       }).join("")}</div>
       ${scores?`<div class="agent-grid agent-reject"><span>全部否决 · ${scores.reject.votes} 票</span><span></span><span>${share(scores.reject)}</span><span>${partiesFor(scores.reject)}</span></div>`:""}
       <p class="small">选择议员查看执行记录和方案。${count&&eligible>count?"相同结果共用一个方案编号，票数只计算一次。":""}${!plan.checks.length?"未指定测试。":""}</p>
       ${f?`<div class="agent-tally">
-        <b>全院终选 · ${scores?`有效票 ${f.valid} / ${members.length}`:`已返回 ${f.rows.filter(v=>["voted","error"].includes(v.state)).length} / ${members.length}`}</b>
-        <p>${x.state==="split"?"没有选项同时获得全院及派系过半支持。请裁决或修订复议。":x.state==="declined"?"全部否决，本轮不写入。":
+        <b>全院终选 · ${f.polls?`逐案表决 · 已审议 ${Object.keys(f.polls).length} / ${count}`:scores?`有效票 ${f.valid} / ${members.length}`:`已返回 ${f.rows.filter(v=>["voted","error"].includes(v.state)).length} / ${members.length}`}</b>
+        <p>${f.polls&&!picked?"按倡议者权重依次表决，首个获得双多数通过的方案进入预览。":x.state==="split"?"没有选项同时获得全院及派系过半支持。请裁决或修订复议。":x.state==="declined"?"全部否决，本轮不写入。":
           picked?`${f.ruling?"主席裁决":"双多数通过"} · 采纳 ${esc(x.selected)}`:"全院权重和支持派系数须分别过半。弃权和无效票不计入。"}</p>
         ${f.ruling?`<p>裁决理由 · ${esc(f.ruling.reason)}</p>`:""}
         ${f.excerpt?'<p class="contested">部分候选过长，议员收到带标记的节选。请在下方核对本地完整结果。</p>':""}
@@ -161,7 +162,7 @@ export function views({esc,btn,icon,parties={}}) {
       ${preview?`<div class="line tools">${btn("agentApply","核对并写入 "+esc(x.selected),"primary compact")}<small>${a.checks.length?"指定测试全部通过":"未运行测试"} · 尚未写入</small></div>`:""}
       ${x.state==="applied"?`<p class="success">已写入 ${esc(a.folder==="."?root:root+"/"+a.folder)} · ${esc(new Date(x.appliedAt).toLocaleString("zh-CN"))}</p>`:""}
       ${comparison(x,a,focus)}
-      ${done&&!task.demo&&x.state!=="disputed"&&x.state!=="absent"?btn("reconsider","调整任务并重新表决","link"):""}
+      ${done&&!task.demo&&x.state!=="disputed"&&x.state!=="absent"&&x.state!=="challenged"?btn("reconsider","调整任务并重新表决","link"):""}
     </section>`;
   }
   function resolution(run) {
@@ -181,7 +182,7 @@ export function views({esc,btn,icon,parties={}}) {
       ${apply?`<p>仅写入已采纳的 ${esc(x.selected)}。写入前会复查授权文件是否发生变化。</p>
         <pre>${esc(x.paths.map(path=>((x.folderFiles||a.files).includes(path)?"修改  ":"新建  ")+path).join("\n"))}</pre>${difference(x.diff)}`:
         `<details ${seats<=6?"open":""}><summary>执行与终选名单 · ${seats} 席</summary><pre>${esc(task.models.join("\n"))}</pre></details>
-        <p class="${task.allModels?"warning":""}">${task.demo?"离线示例不调用线上模型。":`本次新增最多 ${seats*a.steps} 次执行和 ${seats} 次终选请求，共 ${requests} 次。计入限流重试最多尝试 ${requests*3} 次，费用另计。`}</p>
+        <p class="${task.allModels?"warning":""}">${task.demo?"离线示例不调用线上模型。":task.jev?`本次最多 ${seats*a.steps} 次执行请求。终选将逐案表决，发言和复投另计，每案最多 ${task.jev.maxBattles} 场辩论。`:`本次新增最多 ${seats*a.steps} 次执行和 ${seats} 次终选请求，共 ${requests} 次。计入限流重试最多尝试 ${requests*3} 次，费用另计。`}</p>
         <p>每位议员可按需读取授权文件正文。全院将收到匿名候选差异或报告及测试通过情况。超长候选会标注节选。测试日志和仅测试文件留在本地。</p>
         <p>所有改动只保存在独立副本中。终选通过后仍需你确认写入。</p>`}
       <div class="actions">${btn("close","取消","outline")}${btn(apply?"agentWrite":"agentExecute",

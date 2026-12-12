@@ -308,6 +308,25 @@ pre span { display: block; padding-inline: 10px; }
 .vote-totals div+div { border-left: 1px solid var(--line); }
 .vote-totals i { background: currentColor; width: 10px; height: 10px; border-radius: 50%; }
 .vote-totals strong { font-size: 22px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.vote-totals.binary { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.jev-settings,.jev-controls,.jev-log,.jev-topic,.jev-goals { display: grid; gap: 12px; min-width: 0; }
+.jev-settings label { display: grid; gap: 6px; font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.jev-settings input,.jev-settings select { width: 100%; min-width: 0; }
+.jev-controls { grid-template-columns: repeat(auto-fit,minmax(104px,1fr)); }
+.jev-goals,.jev-feed { margin-top: 10px; max-height: 310px; overflow-y: auto; padding-right: 6px; }
+.jev-log { text-align: left; max-width: 680px; margin: 18px auto; padding: 16px;
+  border: 1px solid #d9d2ff; border-radius: 12px; background: white; overflow-wrap: anywhere; }
+.jev-log h3 { margin: 0; font-size: 16px; }
+.jev-topic,.jev-thread { padding: 12px 0; border-top: 1px solid var(--line); }
+.jev-log summary,.jev-settings summary { color: var(--purple); cursor: pointer; }
+.jev-score { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; font-variant-numeric: tabular-nums;
+  border-radius: 8px; padding: 8px 12px; background: var(--bg); }
+.jev-score span:last-child { margin-left: auto; color: var(--muted); }
+.jev-line { background: #f1faf7; border-left: 3px solid var(--green); border-radius: 6px; margin-top: 10px; padding: 10px 12px; }
+.jev-line.veto,.jev-line.reply { background: #fff5f3; border-color: #db5349; }
+.jev-line small { margin-left: 8px; }
+.jev-log p { margin: 5px 0; white-space: pre-wrap; }
+.jev-warning { padding: 14px; border-radius: 9px; background: #fff3e6; color: #83430f; }
 .chamber-note { text-align: center; color: var(--muted); font-size: 12px; }
 .seat-inspector { margin: 18px auto 0; max-width: 680px; border-top: 1px solid var(--line); padding-top: 16px; }
 .seat-inspector>.line { justify-content: space-between; }

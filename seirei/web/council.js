@@ -285,7 +285,7 @@ function svgElement(tag,attributes) {
   return elem;
 }
 
-export function render(root, rows, focus, remember, modelName, allowStatement=false, groups={}, state="finished", option=null,legacy=false) {
+export function render(root, rows, focus, remember, modelName, allowStatement=false, groups={}, state="finished", option=null,legacy=false,binary=false,challenged=false) {
   const report=division(rows,groups,state,legacy);
   const seats=report.ranks.flatMap(g=>agenda(g.members).sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state)));
   if (!seats.length) {
@@ -298,15 +298,15 @@ export function render(root, rows, focus, remember, modelName, allowStatement=fa
   const valid=yes+no;
   const pending=waiting+voting;
   const w=report.w;
-  const result=option?"终选议席 · "+option:({pending:"表决进行中",stopped:"表决已停止",absent:"暂无有效票",yes:"双多数通过",no:"双多数否决",disputed:"意见分歧 · 待处理"})[report.outcome];
-  const resultStyle=option?"":({yes:"positive",no:"negative",disputed:"contested"})[report.outcome]||"";
-  const positive=option?"投本案":"同意", negative=option?"另选或否决":"否决";
+  const result=challenged?"已触发质疑":option?"终选议席 · "+option:({pending:"表决进行中",stopped:"表决已停止",absent:"暂无有效票",yes:"双多数通过",no:"双多数否决",disputed:"意见分歧 · 待处理"})[report.outcome];
+  const resultStyle=challenged?"contested":option?"":({yes:"positive",no:"negative",disputed:"contested"})[report.outcome]||"";
+  const positive=binary?"通过":option?"投本案":"同意", negative=option&&!binary?"另选或否决":"否决";
   const percentage=valid?w.percent.toFixed(2)+"%":"—";
   const points=positions(seats.length);
   root.innerHTML=`<div class="chamber-head"><span class="verdict ${resultStyle}">${result}</span>
     <small>有效票 ${valid} / ${rows.length}${pending?` · 等待 ${pending}`:""}</small></div>
     <div class="hemicycle">
-      <svg viewBox="0 0 640 320" role="group" aria-label="半圆议席图，${positive} ${yes} 票，${negative} ${no} 票，弃权 ${abstain} 票">
+      <svg viewBox="0 0 640 320" role="group" aria-label="半圆议席图，${positive} ${yes} 票，${negative} ${no} 票${binary?"":`，弃权 ${abstain} 票`}">
         <path d="M12 307 A308 308 0 0 1 628 307 L435 307 A115 115 0 0 0 205 307Z" fill="#f6f8fc"/>
         <path d="M213 307 A107 107 0 0 1 427 307" fill="none" stroke="#e9edf5" stroke-width="2"/>
         <text class="share-number" x="320" y="269" text-anchor="middle">${percentage}</text>
@@ -315,9 +315,9 @@ export function render(root, rows, focus, remember, modelName, allowStatement=fa
       </svg>
     </div>
     <div class="weighted-line"><b class="positive">${positive}权重 ${(w.yes/100).toFixed(2)}</b><span>原始${option?"得票率":"同意率"} ${valid?(100*yes/valid).toFixed(1)+"%":"—"}</span><b class="negative">${negative}权重 ${(w.no/100).toFixed(2)}</b></div>
-    <div class="vote-totals">
+    <div class="vote-totals ${binary?"binary":""}">
       <div class="positive"><i></i>${positive} <strong>${yes}</strong></div>
-      <div><i></i>弃权 <strong>${abstain}</strong></div>
+      ${binary?"":`<div><i></i>弃权 <strong>${abstain}</strong></div>`}
       <div class="negative"><i></i>${negative} <strong>${no}</strong></div>
     </div>
     <div class="chamber-note">${error?`失败 ${error} 席 · `:""}${cancelled?`停止 ${cancelled} 席 · `:""}${pending?`待返回 ${pending} 席 · `:""}${option?"点击议席查看所选方案及理由":"仅同意和否决计入有效票"}</div>
@@ -344,9 +344,10 @@ export function render(root, rows, focus, remember, modelName, allowStatement=fa
     root.querySelector(".seat-info b").textContent=modelName(row.model);
     root.querySelector(".seat-weight").textContent=parties[partyFor(row.model,groups)]+" · "+performance(row.model,legacy).label;
     const badge=root.querySelector(".seat-info span");
-    badge.textContent=row.caption||labels[row.state];
+    badge.textContent=row.caption||(binary&&row.state==="yes"?"通过":labels[row.state]);
     badge.className=row.state==="yes"?"positive":row.state==="no"?"negative":"";
-    root.querySelector(".seat-inspector p").textContent=row.reason||row.error||
+    root.querySelector(".seat-inspector p").textContent=row.error||row.reason||
+      (binary&&["yes","no"].includes(row.state)?"本席只投票，暂无独立发言。":"")||
       (["waiting","voting"].includes(row.state)?"等待该模型返回表决结果。":row.state==="cancelled"?"任务已停止。":"该模型未提供理由。");
     const vote=root.querySelector(".seat-inspector button");
     vote.hidden=!allowStatement||!row.reason?.trim();

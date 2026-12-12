@@ -10,7 +10,8 @@ from decimal import Decimal, InvalidOperation
 from functools import cache
 from pathlib import Path
 
-from .router import OpenRouter, chat_messages, decision_prompt, generation_prompt, json_capable, proposal_prompt
+from .router import (JEV_MODEL, OpenRouter, binary_prompt, chat_messages, decision_prompt,
+                     generation_prompt, json_capable, proposal_prompt)
 
 
 PRICE_TTL = 300
@@ -123,7 +124,13 @@ def model_estimate(model, tokens, limit, now):
 
 
 def quote(models, task, context, now):
-    if task.get("kind") == "decision":
+    options = task.get("jev")
+    if options:
+        from .jev import QUESTION
+        args = binary_prompt({"question": task["prompt"], "context": context, "topic": "motion",
+                              "candidate": None, "history": [], "branch": 0, "broadcasts": [],
+                              "goal": "按本席决策目标、任务背景及验收要求独立评估。"}, QUESTION)
+    elif task.get("kind") == "decision":
         args = decision_prompt(task["prompt"], context)
     elif task.get("kind") == "proposals":
         args = proposal_prompt(task)
@@ -183,11 +190,25 @@ def quote(models, task, context, now):
     rows.extend(added)
     totals = {key: str(sum(Decimal(row[key]) for row in rows))
               for key in ("input", "output", "request", "total")}
-    fingerprint = json.dumps([messages, mode, k, list(extras), limit, task["paidOnly"], rows], sort_keys=True).encode()
+    scope = {}
+    if options:
+        scope["jev"] = options["mode"]
+        if options["mode"] == "native":
+            native = next((m for m in models if m.get("id") == JEV_MODEL), None)
+            if native:
+                try:
+                    price = native["pricing"]
+                    scope["nativeEstimate"] = str(len(rows) * (tokens * amount(price["prompt"])
+                                                              + amount(price.get("request", 0))))
+                except (KeyError, ValueError, TypeError, InvalidOperation):
+                    pass
+    fingerprint = json.dumps([messages, mode, k, list(extras), limit, task["paidOnly"], rows, scope,
+                              {key: value for key, value in (options or {}).items() if key != "goals"}],
+                             sort_keys=True).encode()
     return {"quoteId": hashlib.sha256(fingerprint).hexdigest(), "currency": "USD",
             "topK": k, "extraCount": len(added), "extraTotal": str(sum(Decimal(row["total"]) for row in added)),
             "topKMode": mode, "eligible": len(ranked), "inputTokens": tokens, "maxTokens": limit,
-            "items": rows, **totals}
+            "items": rows, **totals, **scope}
 
 
 class PriceSheet:

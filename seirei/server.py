@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .demo import MOTION, OPTIONS, SEATS
 from .engine import describe, field
+from .jev import DEFAULTS
 from .project import available
 
 
@@ -13,6 +14,7 @@ WRITE_HEADER = "X-Seirei"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/council.js": ("council.js", "text/javascript"),
           "/agent.js": ("agent.js", "text/javascript"),
+          "/jev.js": ("jev.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 
 
@@ -57,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"root": str(app.root), "project": app.root.name,
                                         "files": files, "image": app.sandbox.image,
                                         "agent": True, "councilAgent": True, "autoCreate": True, "folders": folders,
-                                        "folderAccess": True, "weightedOnly": True,
+                                        "folderAccess": True, "weightedOnly": True, "jev": DEFAULTS,
                                         "timeout": app.sandbox.timeout, "key": bool(app.key),
                                         "demo": OPTIONS if app.allow_demo else None,
                                         "history": app.history(), "writeHeader": WRITE_HEADER,

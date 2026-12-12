@@ -50,6 +50,41 @@ SOLUTIONS = {
 
 
 class Demo:
+    def judge(self, model, state, question, mode):
+        if state["candidate"]:
+            return "yes"
+        if model in SEATS:
+            # Keep several live objections so the demo exercises successive forks.
+            battles = sum(m["role"] == "counter" for m in state["broadcasts"])
+            return "yes" if SEATS.index(model) < 57 + 4 * battles else "no"
+        if "agent" in state["context"] and state["history"]:
+            return "yes"
+        return self.decide(model, state["question"], state["context"])["choice"]
+
+    def chat(self, model, system, payload):
+        stage, state = payload["stage"], payload["state"]
+        code = "agent" in state["context"] or "tests" in state["context"]
+        if stage == "counter":
+            targets = [m for m in state["broadcasts"] if m["role"] == "veto"]
+            item = targets[self._speaker_index(model) % len(targets)]
+            return {"replies": [{"id": item["id"], "text":
+                    "当前已覆盖中文和边界情况，未通过指定测试的方案不能入选。" if code else
+                    "可以记录每次失败，并在同一版本上复跑，区分偶发失败与真实回归。"}]}
+        if stage == "veto":
+            if code:
+                return {"text": "需要明确保留中文和连续分隔符的验收用例。"}
+            return {"text": ("偶发失败会拖延紧急修复，如何验证测试稳定性？",
+                             "应先明确哪些改动需要全部检查，否则可能增加等待时间。")[self._speaker_index(model) % 2]}
+        return {"text": {
+            "reply": "现有检查仍可能漏掉边界，请说明怎样复核。" if code else "复跑也要耗时，能否限制等待时间？",
+            "closing": "可以在写入前核对差异和每项测试结果。" if code else "为复跑设定时限，超时后由维护者复核。",
+            "challenge": "请补充关键测试范围、失败后的处理方式和可接受的等待时间。",
+        }[stage]}
+
+    @staticmethod
+    def _speaker_index(model):
+        return SEATS.index(model) if model in SEATS else OPTIONS["models"].index(model)
+
     def propose(self, model, task):
         title, content = PROPOSALS[model]
         return {"title": title, "content": content}

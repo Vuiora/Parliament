@@ -47,7 +47,7 @@ const brand = (id, i=0) => {
 };
 let config, draft, current, focused, timer, toastTimer, page, selectedTab="diff", dockerError="检查中", catalog=[];
 let council, motion, proposalDraft, decisionDraft, submitting=false;
-let agent, agentUI, agentDraft;
+let agent, agentUI, agentDraft, jev, jevUI;
 const activeState = state => ["running","voting","stopping"].includes(state);
 const form = () => page==="council"?motion:draft;
 const isTop = d => d.topK!==undefined;
@@ -139,7 +139,9 @@ function usd(value) {
 function priceSummary(q) {
   const k=q.topK??q.items.length;
   return `<div class="price-summary">
-    <div class="line"><b>${topLabel(q)} · 预估 USD</b><div class="grow"></div><strong>${esc(usd(q.total))}</strong></div>
+    <div class="line"><b>${topLabel(q)} · ${q.jev==="native"?"各席一次发言参考":q.jev?"首轮表决":""}预估 USD</b><div class="grow"></div><strong>${esc(usd(q.total))}</strong></div>
+    ${q.jev==="native"?`<p>原生 Jev 首轮判断另计 · ${q.nativeEstimate!=null?esc(usd(q.nativeEstimate))+" USD":"目录暂无报价"}</p>`:""}
+    ${q.jev?'<p class="small">仅以相同长度的首轮材料估算。自定义目标、追加发言、辩论复投和 Agent 执行与终选另计。</p>':""}
     ${q.extraCount?`<p class="small">共 ${q.items.length} 个模型，含手选追加费用 ${esc(usd(q.extraTotal))}。</p>`:""}
     <p class="small">每个模型预计输入 ${q.inputTokens.toLocaleString()} 个 token，按输出 ${q.maxTokens.toLocaleString()} 个 token 估算。</p>
     <div class="price-split">${["input","output","request"].map((key,i)=>`<span>${["输入","输出","固定费"][i]} ${esc(usd(q[key]))}</span>`).join("")}</div>
@@ -174,7 +176,7 @@ function pricePanel(d) {
     </div>
     <label class="paid-only"><input type="checkbox" id="paidOnly" ${d.paidOnly?"checked":""}>仅付费模型</label>
     ${extraPanel(d)}
-    <p class="small">${byPerformance(d)?"":"按本轮预估总价从低到高选择。"}${d.agent?"估价仅含授权表决，执行与终选另计。":"每个模型只取一份结果。"}估价无需密钥，确认运行时需要密钥。</p>
+    <p class="small">${byPerformance(d)?"":"按本轮预估总价从低到高选择。"}${d.jev?"只估算各席一次模型调用，多轮发言、执行和复投另计。":d.agent?"估价仅含授权表决，执行与终选另计。":"每个模型只取一份结果。"}估价无需密钥，确认运行时需要密钥。</p>
     ${btn("estimate",d.estimate?"重新估价":"预估价格并选择模型","outline compact price-button")}
     <div id="priceResult" aria-live="polite">${d.estimate?priceSummary(d.estimate):""}</div>
   </div>`;
@@ -295,6 +297,7 @@ async function toggleAll(checked) {
 function payload(d) {
   const {catalog:ignored,estimate,pending,statement,revision,extraModels,...body}=d;
   body.models=activeModels(d);
+  if (d.jev) body.jev=jev.selection(d.jev,body.models);
   if (isTop(d)) {
     body.voting=false;
     if (extraModels?.length) body.extraModels=activeExtras(d);
@@ -418,6 +421,7 @@ function voteRecord(run) {
   const key="session."+run.id;
   let record=stored(key,null);
   if (run.execution) return {...record,groups:run.task.agentGroups,ruling:run.execution.ruling};
+  if (run.jev) return {...record,groups:run.task.agentGroups};
   if (!record?.groups) {
     // Older ballots have no pre-vote settings. Never use later assignments for them.
     record={groups:council.affiliations(run.task.models),historical:true};
@@ -534,6 +538,7 @@ function motionEditor() {
   if (!motion) return meeting();
   changePage("council");
   const {source,statement}=motion, propose=motion.kind==="proposals";
+  if (config.jev&&!propose) motion.jev??={...config.jev,goals:{}};
   const models=activeModels(motion);
   const sample=motion.agent?btn("agentSample",icon("folder",16)+"Agent 示例","outline compact"):
     propose?btn("sampleProposals",icon("models",16)+"提案示例","outline compact"):btn("sample",icon("vote",16)+"90 席示例","outline compact");
@@ -559,7 +564,7 @@ function motionEditor() {
         "成功提交的提案按权重排序，前 N 人可发起表决。生成数量由提案模型名单决定。"}</p></div>`:""}
       ${weightsNote(models.map(model=>({model})))}`;
   }
-  $("#app").innerHTML=`<div class="titlebar"><div><h1>模型议会</h1><p>${propose?"先征集提案，再选择一份交给议会表决。":motion.agent?"议会授权后，每席独立执行和测试。全院终选通过后，由你核对差异并确认写入。":"每个模型独立表决一票。点击议席查看理由。"}</p></div>
+  $("#app").innerHTML=`<div class="titlebar"><div><h1>模型议会</h1><p>${propose?"先征集提案，再选择一份交给议会表决。":motion.agent?"议会授权后，每席独立执行和测试。全院终选通过后，由你核对差异并确认写入。":motion.jev?"每席独立决定通过或否决。有反驳时，听取双方发言再复投。":"每个模型独立表决一票。点击议席查看理由。"}</p></div>
     <div class="line tools">${btn("new",icon("code",16)+"代码评测","outline compact")}${propose?btn("parties","派系设置","outline compact"):""}${config.demo&&!source?sample:""}</div></div>
     <div class="switcher meeting-tabs">${btn("direct","独立议题",!source&&!propose&&!motion.agent?"on":"")}${btn("propose","模型提案",propose?"on":"")}
       ${btn("agent","文件夹 Agent",motion.agent&&!source?"on":"")}
@@ -569,10 +574,11 @@ function motionEditor() {
       <small id="revisionSize">${revisionSize()}</small></div>`:""}${content}
       ${statement&&!motion.demo&&config.councilAgent?`<label class="paid-only agent-attach"><input type="checkbox" id="agentAttach" ${motion.agent?"checked":""}>为本次表决附加文件夹 Agent 任务</label>`:""}
       ${propose?"":partyPreview(models)}</article>
+      ${motion.jev?jevUI.editor(motion.jev,models,memberships(models)):""}
       ${motion.agent?agentUI.editor(motion.agent,config):""}</section><section>${modelPanel(motion)}
-      ${motion.agent?'<p class="small">同一批议员负责授权、执行和终选。首次表决不发送文件正文。Top K 仅估算授权表决，执行与终选另行确认和计费。</p>':""}
+      ${motion.agent?`<p class="small">同一批议员负责授权、执行和终选。首次表决不发送文件正文。${motion.jev?"授权通过后自动执行和测试，写入前由你确认。":"Top K 仅估算授权表决，执行与终选另行确认和计费。"}</p>`:""}
       <div class="launch">${btn("start",propose?icon("prompt")+"生成提案":icon("vote")+"发起表决","primary wide",(motion.allModels||isTop(motion))&&!models.length?"disabled":"")}
-      <small>${motion.demo?"离线模拟票 · 不调用 API":models.length?`${propose?"提案":"议席"} ${models.length} · 计划 ${models.length} 次请求`:isTop(motion)?"估价后确认本轮名单":motion.allModels?"正在加载模型…":"手选模型，或使用全量模式、最低价或正向 Top K"}</small></div>
+      <small>${motion.demo?"离线模拟票 · 不调用 API":models.length?`${propose?"提案":"议席"} ${models.length} · ${motion.jev?"首轮":"计划"} ${models.length} 次请求`:isTop(motion)?"估价后确认本轮名单":motion.allModels?"正在加载模型…":"手选模型，或使用全量模式、最低价或正向 Top K"}</small></div>
     </section></div>`;
 }
 function statementVote(type, model) {
@@ -623,7 +629,7 @@ let chosenSeat=null;
 function priceRecord(task) {
   const retryOf=task.retryOf||retryParents.get(current.id);
   return (retryOf?`<p class="retry-parent">本轮为单独补试，未改写原任务。${btn("open","返回原任务","link",`data-id="${esc(retryOf)}"`)}</p>`:"")+
-      (task.estimate?`<details class="task price-record"><summary>${topLabel(task)} · ${task.agent?"仅授权表决":"本轮"}预估 ${esc(usd(task.estimate.total))} USD</summary>
+      (task.estimate?`<details class="task price-record"><summary>${topLabel(task)} · ${task.jev?.mode==="native"?"各席一次发言参考":task.jev?"首轮":task.agent?"仅授权表决":"本轮"}预估 ${esc(usd(task.estimate.total))} USD</summary>
       ${priceSummary(task.estimate)}</details>`:"")+limitBanner(current)+replyBanner(current);
 }
 function replyBanner(run) {
@@ -670,9 +676,9 @@ function limitBanner(run) {
   return `<div class="rate-box">
     <div class="line tools"><b>${count||ballots||stats?"OpenRouter 429 · 限流":"有模型执行失败"}</b><div class="grow"></div>
       ${hidden?btn("scanLimits","检查限流项","outline compact"):""}
-      ${count&&!active&&!run.execution?btn("retryLimited",icon("refresh",14)+"仅补试限流模型","outline compact"):""}</div>
+      ${count&&!active&&!run.execution&&!run.jev?btn("retryLimited",icon("refresh",14)+"仅补试限流模型","outline compact"):""}</div>
     <p>${stats?`触发 ${stats.hits} 次，安排重试 ${stats.scheduled} 次。${active&&stats.retry?`最近一次等待约 ${stats.delay} 秒。`:""}`:""}
-    ${count?`${count} 个模型受限。${run.execution?"Agent 授权需按完整名单重新表决。":active?"任务结束后可单独补试。":"补试前请等待限流解除。"}`:""}
+    ${count?`${count} 个模型受限。${run.jev||run.execution?"需按完整名单重新表决。":active?"任务结束后可单独补试。":"补试前请等待限流解除。"}`:""}
     ${ballots?`另有 ${ballots} 张匿名互评票受限，未计票，不会重跑代码。`:""}
     ${hidden?"检查只读取本地失败记录。":""}</p>
     ${count?`<details><summary>查看受限模型</summary><pre>${esc(retryable(run).map(r=>r.model).join("\n"))}</pre></details>`:""}</div>`;
@@ -829,6 +835,7 @@ async function recordRuling(id) {
 }
 function reconsider() {
   motion=council.revisionDraft(current);
+  if (current.task.jev) motion.jev=structuredClone(current.task.jev);
   if (current.execution) {
     motion.agent=structuredClone(current.task.agent);
     agentDraft=motion;
@@ -844,6 +851,8 @@ function showDecision() {
   const {task,rows,state}=current;
   const record=voteRecord(current);
   const execution=current.execution, final=execution?.final;
+  const blocked=current.jev?.topics[0]?.challenged;
+  const logs=new Set([...document.querySelectorAll("[data-log][open]")].map(el=>el.dataset.log));
   const listTop=$(".agent-members")?.scrollTop||0;
   const authOpen=$("#authorization")?.open||false;
   const ballotState=current.execution?.outcome?"finished":state;
@@ -859,9 +868,10 @@ function showDecision() {
       <h2>${esc(task.prompt)}</h2>${task.criteria?`<details><summary>议题背景</summary><p>${esc(task.criteria)}</p></details>`:""}
       ${task.statement?statementCard(task):""}
       ${record.previous?btn("open","查看原决议","link",`data-id="${esc(record.previous)}"`):""}
+      ${current.jev?jevUI.result(current):""}
       ${execution?.members?.length?`${agentUI.report(current,config.root,focused)}
         <details id="authorization" ${authOpen?"open":""}><summary>查看任务授权表决与各派意见</summary>`:""}
-      ${voteSummary(report,record)}
+      ${blocked?"":voteSummary(report,record)}
       ${execution&&!execution.members?.length?agentUI.report(current,config.root):""}
       <div id="assembly"></div>
       ${blocPanel(report,record)}
@@ -869,13 +879,15 @@ function showDecision() {
       ${execution?.members?.length?"</details>":""}
     </article>`;
   if ($(".agent-members")) $(".agent-members").scrollTop=listTop;
+  for (const el of document.querySelectorAll("[data-log]")) el.open=logs.has(el.dataset.log);
   if (final) {
     const inspected=agent.inspected(execution,focused);
-    const option=inspected?.option||execution.members.find(m=>m.option)?.option;
-    if (option) council.render($("#agentAssembly"),agent.seatRows(final,option),finalSeat,
-      model=>{finalSeat=model;},modelName,false,record.groups,state,esc(option),!config.weightedOnly);
+    const option=final.polls?(final.polls[inspected?.option]?inspected.option:final.current):inspected?.option||execution.members.find(m=>m.option)?.option;
+    const votes=final.polls?(final.polls[option]?.rows||final.rows):agent.seatRows(final,option);
+    if (option) council.render($("#agentAssembly"),votes,finalSeat,
+      model=>{finalSeat=model;},modelName,false,record.groups,state,esc(option),!config.weightedOnly,!!final.polls);
   }
-  locateSeat=council.render($("#assembly"),rows,chosenSeat,model=>{chosenSeat=model;},modelName,!activeState(state)&&canQuote(task),record.groups,ballotState,null,!config.weightedOnly);
+  locateSeat=council.render($("#assembly"),rows,chosenSeat,model=>{chosenSeat=model;},modelName,!activeState(state)&&canQuote(task),record.groups,ballotState,null,!config.weightedOnly,!!current.jev,blocked);
   const cards=[...document.querySelectorAll(".party-row")];
   function highlight() {
     const keys=cards.filter(c=>c.open).map(c=>c.dataset.party);
@@ -998,14 +1010,15 @@ function help() {
     <p>选好 Top K 后，点「追加模型」搜索并勾选其他模型，也可以填写完整模型 ID。提案、议会表决和文件夹 Agent 只接受有权重的模型，普通代码评测可以手选未上榜模型。与前 K 名重复时只调用和计费一次。</p>
     <h3>3 · 设置测试</h3><p>每条命令在新的断网 Linux 容器中执行，以退出码 0 为通过。请将依赖预装到镜像，可用 --image 指定镜像。</p>
     <h3>4 · 比较并部署</h3><p>投票阶段各模型匿名评判候选，可能选中自己的方案。没有有效票时只按测试计分。检查差异和失败项，再手动确认部署。</p>
-    <h3>5 · 模型议会</h3><p>直接输入议题或在候选详情点「表决此方案」。绿色表示同意，红色表示否决。点击议席可查看理由。表决不会自动部署。</p>
+    <h3>5 · 模型议会</h3><p>直接输入议题或在候选详情点「表决此方案」。绿色表示通过，红色表示否决。点击议席可查看发言。表决不会自动部署。</p>
+    ${config.jev?"<p>Jev 决策默认由各席模型完成，也可选原生 Jev。每席只能投通过或否决。否决方可发言，支持方可反驳，按否决者权重依次展开辩论和全院复投。每席默认每 5 次有效决定保存一个对话分支。否决票超过有效票的一半时暂停并要求修订。</p>":""}
     <p>在「模型提案」中征集提案，查看原文后点「表决此提案」。也可表决方案说明、评审理由和议会发言。发言模型默认回避，生成提案和表决分别确认。</p>
     <p>Top K 默认有 K 个倡议名额。追加模型后，按估价名单为每个不同的模型保留一个名额。成功提交的提案都可发起表决。手选和全量模式可单独调整倡议人数。</p>
     <h3>6 · 派系与分歧</h3><p>在「派系设置」按能力和风格分组。新版可指定判别模型，先估价再确认。分组在表决前固定，后续议题沿用。派系名单和裁决保存在当前浏览器和端口。</p>
     <p>每派按内部加权多数产生一票。全院加权票与派系票都过半同意才通过，都过半否决则否决。平票或意见冲突时，点「查看各派理由」，再选「修订复议」或「由我裁决」。可用「90 席示例」体验。</p>
     <p>全量模式会选择目录中的全部模型，包括收费模型。发起前请核对请求数和发送范围。</p>
-    <h3>7 · 文件夹 Agent</h3><p>选择目标目录、测试和议员，也可以在表决提案时附加任务。新版默认按文件夹自主读写，议员可自行查找、读取和修改源码。要限制到指定文件，可切换到「逐文件授权」。授权通过后点「启动议会执行」查看范围。每席独立修改副本并运行测试。</p>
-    <p>所有指定测试通过后才可参选。全院对匿名方案投票，也能全部否决或弃权。全院权重与支持派系都过半即采纳，分歧由你裁决或修订复议。核对采纳方案的差异后确认写入。</p>`);
+    <h3>7 · 文件夹 Agent</h3><p>选择目标目录、测试和议员，也可以在表决提案时附加任务。新版默认按文件夹自主读写，议员可自行查找、读取和修改源码。要限制到指定文件，可切换到「逐文件授权」。${config.jev?"授权通过且未触发质疑后，每席自动在独立副本执行并运行测试。":"授权通过后点「启动议会执行」查看范围。"}</p>
+    <p>所有指定测试通过后才可参选。${config.jev?"全院按倡议者权重逐案表决，首个通过的方案进入预览。":"全院对匿名方案投票，分歧由你裁决或修订复议。"}核对差异后确认写入。</p>`);
 }
 let fileSelection,fileOptions,fileTarget;
 async function refreshProject() {
@@ -1100,7 +1113,8 @@ let confirmedGroups=null;
 function confirmRun() {
   const d=form(), models=activeModels(d), decision=d.kind==="decision", propose=d.kind==="proposals";
   confirmedGroups=decision?memberships(models):null;
-  modal(propose?"确认生成提案":decision?"确认发起表决":"确认发起评测",`<p class="${d.allModels?"warning":""}">${d.allModels?"全量模式包含收费模型，费用可能较高。":""}向 OpenRouter 的 ${models.length} 个模型计划发送 ${requestCount(d)} 次请求。${config.backoff?`计入限流重试，最多尝试 ${requestCount(d)*3} 次。`:""}请确认不含敏感信息。</p>
+  modal(propose?"确认生成提案":decision?"确认发起表决":"确认发起评测",`<p class="${d.allModels?"warning":""}">${d.allModels?"全量模式包含收费模型，费用可能较高。":""}${d.jev?`通过 OpenRouter 召集 ${models.length} 席。`:`向 OpenRouter 的 ${models.length} 个模型计划发送 ${requestCount(d)} 次请求。${config.backoff?`计入限流重试，最多尝试 ${requestCount(d)*3} 次。`:""}`}请确认不含敏感信息。</p>
+    ${d.jev?jevUI.confirm(d.jev,models,d.agent):""}
     ${propose?`<h3>提案主题和要求</h3><p>${esc(d.prompt)}</p><p>${esc(d.criteria)}</p><p>${isTop(d)?`${models.length} 个模型对应 ${models.length} 个倡议名额。`:""}本轮只生成提案。表决需另行确认。</p>`:
     d.statement?`${statementCard(d)}<p>${esc(d.criteria)}</p><p>${d.excludeAuthor?"发言模型回避。":"允许发言模型参与表决。"}发送原主题、背景、原文和表决要求，隐去发言模型名。</p>`:
     decision?`<h3>${d.source?"任务、完成标准、候选代码差异和各项测试通过情况":"议题与背景"}</h3><p>${esc(d.source?modelName(d.source.model):d.prompt)}</p><p>${esc(d.criteria)}</p>`:
@@ -1108,11 +1122,11 @@ function confirmRun() {
     ${config.autoCreate?"<p>模型可在项目内安排新文件和子目录，部署时统一确认。</p>":""}
     ${d.support.length?`<p>另有 ${d.support.length} 个文件仅在容器内使用。</p>`:""}`}
     ${decision?`<h3>双多数表决 · 本轮派系</h3><div class="party-chips">${partyChips(models,confirmedGroups)}</div><p>全院和派系分别计票，分歧或平票时由你处理。</p>`:""}
-    ${d.agent?`<h3>文件夹 Agent · 本次仅表决</h3>${agentUI.scope(d.agent,config.root)}
-      <p>议员会收到任务、相对目录、${d.agent.access==="folder"?"文件夹访问方式":"授权文件名"}和测试命令。本轮不附文件正文、仅测试文件和本机绝对路径。通过后另行确认全院执行与终选。</p>`:""}
+    ${d.agent?`<h3>文件夹 Agent · ${d.jev?"授权通过后自动执行":"本次仅表决"}</h3>${agentUI.scope(d.agent,config.root)}
+      <p>议员会收到任务、相对目录、${d.agent.access==="folder"?"文件夹访问方式":"授权文件名"}和测试命令。${d.jev?"双多数通过且未触发质疑后，各席自动在独立副本中按需读取授权源码，执行指定测试。匿名差异和测试通过情况将交全院按倡议者权重逐案表决，首个通过的方案进入待确认预览。":"通过后另行确认全院执行与终选。"}</p>`:""}
     ${isTop(d)?priceSummary(d.estimate):`<details ${d.allModels?"":"open"}><summary>所选模型（${models.length}）</summary><pre>${esc(models.join("\n"))}</pre></details>`}
     ${retryNote()}<p>${!isTop(d)&&d.voting&&models.length>1?"匿名投票时会分享候选差异和测试通过情况。":""}本次不会写入代码区。</p>
-    <div class="actions">${btn("close","取消","outline")}${btn("submit",d.allModels||isTop(d)?`确认调用 ${models.length} 个模型`:"确认运行","primary")}</div>`);
+    <div class="actions">${btn("close","取消","outline")}${btn("submit",d.jev&&d.agent?"确认表决并授权自动执行":d.allModels||isTop(d)?`确认调用 ${models.length} 个模型`:"确认运行","primary")}</div>`);
 }
 async function start(data=payload(form()),groups=null,revision=null) {
   if (submitting) return;
@@ -1122,7 +1136,8 @@ async function start(data=payload(form()),groups=null,revision=null) {
   const launch=$('[data-act="start"]');
   if (launch) launch.disabled=true;
   try {
-    if (data.agent&&!data.demo) data.agentGroups=groups;
+    if ((data.agent||data.jev)&&!data.demo) data.agentGroups=groups;
+    if (data.jev&&data.agent&&!data.demo) data.autoExecute=true;
     const result=await api("runs",data);
     if (result.task.kind==="decision") {
       const previous=data.retryOf?stored("session."+data.retryOf,null):null;
@@ -1180,6 +1195,16 @@ document.addEventListener("change",e=>{
 });
 document.addEventListener("input",e=>{
   const {id,value,dataset}=e.target;
+  if (dataset.jev) {
+    motion.jev[dataset.jev]=e.target.type==="number"?e.target.valueAsNumber:value;
+    resetEstimate(motion);
+    return;
+  }
+  if (dataset.goal) {
+    motion.jev.goals??={};
+    motion.jev.goals[dataset.goal]=value;
+    return;
+  }
   if (id==="extraQuery") {extraList();return;}
   if (dataset.extraModel) {
     const model=dataset.extraModel;
@@ -1268,7 +1293,7 @@ document.addEventListener("click",async e=>{
       case "new": editor();break;
       case "council":motionEditor();break;
       case "agent":agentMeeting();break;
-      case "agentSample":await start({kind:"decision",demo:true,agent:{}});break;
+      case "agentSample":await start({kind:"decision",demo:true,agent:{},jev:motion.jev&&jev.selection(motion.jev,[])});break;
       case "agentRefresh":{
         const d=motion;
         await refreshProject();
@@ -1334,7 +1359,7 @@ document.addEventListener("click",async e=>{
         locateSeat(id);
         $("#assembly .seat-inspector").scrollIntoView({block:"center"});break;
       case "backSource":await sourceRun();break;
-      case "sample":await start({kind:"decision",demo:true});break;
+      case "sample":await start({kind:"decision",demo:true,jev:motion.jev&&jev.selection(motion.jev,[])});break;
       case "estimate":{
         const d=form();
         if (d.agent) agent.validate(d.agent);
@@ -1441,6 +1466,7 @@ document.addEventListener("click",async e=>{
         else form().models.push(id);
         redraw();break;
       case "start":
+        if (form().jev&&[...document.querySelectorAll("[data-jev]")].some(input=>!input.reportValidity())) break;
         if (page==="council"&&motion.kind==="proposals"&&!$("#sponsors").reportValidity()) break;
         if (!activeModels(form()).length) throw Error("请至少选择一个模型");
         if (form().demo) {await start();break;}
@@ -1516,6 +1542,10 @@ async function route() {
 async function boot() {
   config=await api("config");
   if (config.council) council=await import("/council.js");
+  if (config.jev) {
+    jev=await import("/jev.js");
+    jevUI=jev.views({esc,btn,modelName,parties:council.parties,weight:council.performance});
+  }
   if (config.agent) {
     agent=await import("/agent.js");
     agentUI=agent.views({esc,btn,icon,parties:council.parties});

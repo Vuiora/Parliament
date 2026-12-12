@@ -7,7 +7,7 @@ import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
-from .demo import OPTIONS
+from .demo import OPTIONS, SEATS
 from .factions import GROUPS
 from .pricing import arena_scores, require_weights
 from .project import MAX_BYTES, PathConflict, Snapshot, target_folder
@@ -87,6 +87,8 @@ def roster(models, groups, demo):
 
 def weight(model):
     demo = {"demo/opal": 1450, "demo/amber": 1380, "demo/cobalt": 1320}
+    if model in SEATS:
+        demo[model] = 1150 + int(model[-2:]) * 73 % 351
     if model not in demo:
         require_weights([model])
     score = demo[model] if model in demo else arena_scores()[model]
@@ -283,7 +285,39 @@ class Session:
                                "summary": row["summary"][:min(400, limit)] if member.changes else ""})
         return candidates
 
-    def execute(self, provider, sandbox, digest, lock, stopped, failure):
+    def binary_selection(self, provider, candidates, debate, lock, stopped):
+        # Anonymous, deduplicated options. Highest-weight co-author determines proposal order.
+        rank = {m: i for i, m in enumerate(debate.order)}
+        def priority(candidate):
+            return min(rank[m] for m, member in self.members.items()
+                       if member.info.get("option") == candidate["id"])
+
+        with lock:
+            final = {"rows": [], "polls": {}, "excerpt": any(c["excerpt"] for c in candidates)}
+            self.info.update(state="selecting", final=final)
+        for candidate in sorted(candidates, key=priority):
+            if stopped.is_set():
+                return
+            option = candidate["id"]
+            rows = [{"model": model, "state": "waiting"} for model in self.members]
+            with lock:
+                final.update(current=option, rows=rows)
+            topic = debate.run(provider, rows, candidate)
+            with lock:
+                if stopped.is_set():
+                    return
+                result = topic["result"]
+                final["polls"][option] = {**result, "rows": rows}
+                if topic["challenged"]:
+                    self.info.update(state="challenged", error=topic["question"])
+                    return
+                if result["outcome"] == "yes":
+                    self._select(option)
+                    return
+        with lock:
+            self.info.update(state="unresolved", error="没有方案获得双多数通过，请修订复议。")
+
+    def execute(self, provider, sandbox, digest, lock, stopped, failure, debate=None):
         def work(member):
             if stopped.is_set():
                 return
@@ -320,6 +354,9 @@ class Session:
                 if stopped.is_set():
                     return
                 candidates = self._candidates()
+            if debate:
+                return self.binary_selection(provider, candidates, debate, lock, stopped)
+            with lock:
                 goal = {k: self.task[k] for k in ("prompt", "criteria", "statement") if k in self.task}
                 goal["scope"] = scope(self.plan)
                 rows = [{"model": m, "state": "waiting"} for m in self.members]
