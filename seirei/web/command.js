@@ -1,4 +1,4 @@
-const phases={checking:"核对命令与宪法",conflict:"等待确认本次例外",proposing:"各席独立提案",
+const phases={checking:"核对命令与宪法",conflict:"等待处理核对结果",proposing:"各席独立提案",
   voting:"全院讨论与表决",approved:"提案已通过 · 等待下令",dismissed:"已由你停止",
   unresolved:"本轮没有可执行提案",executing:"已下令执行"};
 
@@ -12,9 +12,23 @@ export function views({esc,btn,modelName,weight}) {
       <small id="limitHint">此上限适用于每席的单次回复，包括宪法核对、提案和讨论。调高可能增加费用。执行与终选使用 Agent 每步上限。</small>
     </div>`;
   }
+  const failed=command=>Object.keys(command.checks).filter(m=>command.checks[m].error);
   function conflicts(command) {
-    return Object.entries(command.checks).filter(([,c])=>c.conflict||c.error).map(([model,c])=>
-      `<p><b>${name(model)}</b> · ${esc(c.error?"核对失败，需手动检查。"+c.error:c.conflict)}</p>`).join("");
+    const concerns=Object.entries(command.checks).filter(([,c])=>c.conflict);
+    const errors=failed(command);
+    return (concerns.length?`<h3>提示可能冲突 · ${concerns.length} 席</h3>`+concerns.map(([model,c])=>
+      `<p><b>${name(model)}</b> · ${esc(c.conflict)}</p>`).join(""):"")+
+      (errors.length?`<h3>核对未完成 · ${errors.length} 席</h3><p>这些席位没有给出有效结论，仍需核对。</p>`+errors.map(m=>
+        `<p><b>${name(m)}</b> · ${esc(command.checks[m].error)}</p>`).join(""):"");
+  }
+
+  function recheck(run) {
+    const models=failed(run.command);
+    return `<p>仅向以下 ${models.length} 席重发原命令、宪法和授权范围。保留其他席位的核对结果，包括已有的冲突提示。</p>
+      <pre>${esc(models.join("\n"))}</pre>
+      <p>每席核对一次，遇到限流最多追加两次重试，可能产生费用。${run.task.maxTokens?`每次输出上限 ${esc(run.task.maxTokens)} token。`:""}</p>
+      <p>全部核对通过后，${run.rows.length} 席将按原设置继续提案、讨论和表决。仍有冲突或失败时保持暂停。执行仍需你下令。</p>
+      <div class="actions">${btn("close","取消","outline")}${btn("confirmRecheck","确认重试核对","primary",`data-id="${esc(run.id)}"`)}</div>`;
   }
 
   function report(run) {
@@ -28,7 +42,7 @@ export function views({esc,btn,modelName,weight}) {
     const current=command.current&&rows.find(r=>r.planId===command.current);
     return `<section class="command-report">
       <div class="line tools"><span class="label">本次命令</span><b>${stage}</b><div class="grow"></div>
-        <small>${command.phase==="checking"?`已核对 ${Object.keys(command.checks).length}`:`已提案 ${proposals}`} / ${rows.length} 席</small></div>
+        <small>${["checking","conflict"].includes(command.phase)?`已取得核对结论 ${Object.keys(command.checks).length-failed(command).length}`:`已提案 ${proposals}`} / ${rows.length} 席</small></div>
       ${run.error?`<p class="warning">${esc(run.error)}</p>`:""}
       ${task.demo?"":`<p class="small">提案与讨论 · ${task.maxTokens?esc(task.maxTokens)+" token / 次":"模型默认"}　执行与终选 · ${esc(task.agent.maxTokens)} token / 次</p>`}
       ${command.phase==="unresolved"?`<p>${esc(run.execution.error)}</p>`:""}
@@ -36,13 +50,15 @@ export function views({esc,btn,modelName,weight}) {
       ${current?`<div class="command-plan"><b>${plan?"获选提案":"审议提案"} ${esc(current.planId)} · ${esc(current.title)}</b>
         <small>${name(current.model)} · 权重 ${(weight(current.model).units/100).toFixed(2)}</small>
         <p class="verbatim">${esc(current.content)}</p></div>`:""}
-      ${pending?`<p>${plan?"执行前可再次核对提案、文件范围和测试。最终写入仍由你确认。":"流程已暂停。确认例外后才会征集提案，常驻宪法保持原样。"}</p>
-        <div class="line tools">${plan?btn("agentStart","下令执行","primary"):btn("commandException","核对本次例外","primary")}
+      ${pending?`<p>${plan?"执行前可再次核对提案、文件范围和测试。最终写入仍由你确认。":"流程已暂停。请检查冲突提示和未完成的核对。只有你可以批准本次例外。"}</p>
+        <div class="line tools">
+        ${command.canRecheck?btn("commandRecheck",`重试失败的 ${failed(command).length} 席`,"primary compact"):""}
+        ${plan?btn("agentStart","下令执行","primary"):btn("commandException","核对本次例外",command.canRecheck?"outline compact":"primary")}
         ${btn("commandDismiss","停止本次命令","outline compact")}</div>`:""}
       ${(proposals||rows.some(r=>r.error))?`<details data-log="plans"><summary>查看各席提案和审议进度</summary>
         ${rows.map(r=>{
           const t=topics.get(r.planId);
-          const verdict=t?.challenged?"超过 P，已停止":r.planId===command.selected?"已通过":t?.result?
+          const verdict=t?.challenged?"否决率超过 P，本提案已淘汰":r.planId===command.selected?"已通过":t?.result?
             (t.result.outcome==="disputed"?"意见分歧":"未通过"):t?"审议中":r.title?"未审议":r.error?"提交失败":"尚未提交";
           return `<details data-log="plan-${r.planId}"><summary>${r.planId} · ${name(r.model)} · ${verdict} · ${esc(r.title)}</summary>
             <p class="verbatim">${esc(r.content||r.error)}</p></details>`;
@@ -61,5 +77,5 @@ export function views({esc,btn,modelName,weight}) {
       <div class="actions">${btn("close","取消","outline")}${btn(exception?"confirmException":"confirmDismiss",
         exception?"确认本次例外并征集提案":"确认停止","primary",`data-id="${esc(run.id)}"`)}</div>`;
   }
-  return {limitPanel,report,confirm};
+  return {limitPanel,report,confirm,recheck};
 }

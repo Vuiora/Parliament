@@ -153,7 +153,10 @@ class Debate:
             "veto": "你已否决。指出最关键的具体问题及需要澄清或修订之处。",
             "reply": "作为原否决者，回应这条反驳，说明仍有的分歧或承认已解决的部分。",
             "closing": "作为支持方，回应否决者的答辩，给出可核验的最终陈述。",
-            "challenge": "否决票超出阈值。综合全院发言，向提问者提出一个需要修订或澄清的具体问题。",
+            "challenge": ("本案否决率超过阈值，已淘汰。只指出本案需要修订的具体问题，"
+                          "不得要求暂停议会、修改用户任务或停止审议其他候选。"
+                          if topic["id"] != "motion" else
+                          "否决票超出阈值。综合全院发言，向提问者提出一个需要修订或澄清的具体问题。"),
             "counter": "你投了通过票。仅在有具体证据或充分理由时反驳对应的否决发言。"
                        "没有足够依据就返回空列表。每项引用一条否决发言的数字 id。",
         }
@@ -188,7 +191,8 @@ class Debate:
         if text:
             self.broadcast(topic, author, "challenge", text)
         with self.lock:
-            topic["question"] = text or "请针对否决意见澄清目标、风险与验收条件后重新表决。"
+            topic["question"] = text or ("请针对否决意见澄清目标、风险与验收条件后重新表决。"
+                                         if topic["id"] == "motion" else "未收到针对本案的修订意见。")
 
     def run(self, provider, rows, candidate=None):
         key = candidate["id"] if candidate else "motion"

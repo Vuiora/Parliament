@@ -33,6 +33,25 @@ test("the command limit is separate from the execution budget and respects older
   assert.match(report,/执行与终选 · 12000 token/);
 });
 
+test("failed constitution checks can be retried separately on capable services",()=>{
+  const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
+  const run={id:"abc",task:{maxTokens:8192,agent:{maxTokens:4096}},state:"finished",userDecision:"pending",
+    rows:[{},{},{}],execution:{members:[]},jev:{topics:[]},command:{phase:"conflict",checks:{
+      passed:{conflict:""},opposed:{conflict:"存在冲突"},failed:{error:"<format>"}}}};
+  const legacy=controls.report(run);
+  assert.doesNotMatch(legacy,/commandRecheck|<format>/);
+  assert.match(legacy,/提示可能冲突 · 1 席/);
+  assert.match(legacy,/核对未完成 · 1 席/);
+  run.command.canRecheck=true;
+  assert.match(controls.report(run),/commandRecheck/);
+  const confirmation=controls.recheck(run);
+  assert.match(confirmation,/failed/);
+  assert.match(confirmation,/8192/);
+  assert.match(confirmation,/confirmRecheck/);
+  assert.doesNotMatch(confirmation,/passed|opposed|confirmException|agentStart/);
+  assert.doesNotMatch(controls.report({...run,state:"running"}),/commandRecheck/);
+});
+
 test("commands show a separate exception gate and display the actual plan before execution",()=>{
   const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
   const run={task:{...task,commandMode:true,agent:{folder:".",checks:[]}},state:"finished",userDecision:"pending",
@@ -97,4 +116,18 @@ test("a stopped candidate does not label the whole session paused or require rec
   assert.match(html,/该方案已停止/);
   assert.match(html,/方案 P2/);
   assert.doesNotMatch(html,/已暂停|\[reconsider\]|<question>/);
+});
+
+test("a majority veto eliminates C1 while the chamber votes on C2",()=>{
+  const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
+  const rows=["C1","C2"].map(planId=>({planId,title:planId,model:planId,state:"proposed"}));
+  const topics=rows.map(r=>({id:r.planId,challenged:r.planId==="C1",rounds:[],battles:[]}));
+  const run={state:"running",task:{commandMode:true,jev:cfg,agent:{}},rows,
+    command:{phase:"voting",current:"C2",checks:{}},
+    jev:{phase:"initial",topics,messages:[],threads:{},errors:[]}};
+  const html=controls.report(run)+jev(helpers).result(run);
+  assert.match(html,/C1 · C1 · 否决率超过 P，本提案已淘汰/);
+  assert.match(html,/C2 · C2 · 审议中/);
+  assert.match(html,/否决率超过 50%，本提案已淘汰。其他候选不受影响/);
+  assert.doesNotMatch(html,/已暂停|已停止|\[reconsider\]|\[agentStart\]/);
 });

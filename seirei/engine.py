@@ -317,7 +317,8 @@ class Command(Decision):
         try:
             answer = self.provider.chat(model, (
                 '仅核对用户命令与常驻宪法有无直接冲突。这不是投票，不得自行批准例外。'
-                '有冲突时指出具体条款和冲突点，无冲突时用空字符串。只返回 {"conflict":"最多 400 字"}。'),
+                '只返回一个 JSON 对象，仅含字符串字段 conflict。无冲突时严格返回 {"conflict":""}。'
+                '有冲突时在 conflict 中写明具体条款和冲突点，最多 400 字。禁止数组、布尔值、Markdown 或附加解释。'),
                 {"stage": "check", "command": self.task["prompt"], "criteria": self.task["criteria"],
                  "scope": self.context["agent"]})
             conflict = field(answer.get("conflict"), 400, "冲突说明", optional=True)
@@ -333,12 +334,15 @@ class Command(Decision):
                 # A compliance check must not assume an exception has already been granted.
                 if isinstance(self.provider, OpenRouter):
                     self.provider.command = None
-                list(pool.map(self.check_conflict, self.task["models"]))
+                checks = self.command["checks"]
+                remaining = [m for m in self.task["models"] if m not in checks]
+                list(pool.map(self.check_conflict, remaining))
                 with self.lock:
                     if self.stopped.is_set():
                         return
-                    if any(c.get("conflict") or "error" in c for c in self.command["checks"].values()):
+                    if any(c.get("conflict") or "error" in c for c in checks.values()):
                         self.command["phase"] = "conflict"
+                        self.command["canRecheck"] = not self.task["demo"] and any("error" in c for c in checks.values())
                         self.agent.info["state"] = "conflict"
                         self.info.update(state="finished", userDecision="pending")
                         return
@@ -486,6 +490,7 @@ class Workbench:
         self.runs = {}
         self.catalog = ()
         self.json_models = frozenset()
+        self.schema_models = frozenset()
         self.prices = PriceSheet()
         self.classifying = False
         self.gate = RequestGate()
@@ -499,14 +504,17 @@ class Workbench:
         with self.lock:
             self.catalog = tuple(models)
             self.json_models = directory.json_models
+            self.schema_models = directory.schema_models
         return models
 
     def client(self, max_tokens):
         # Reuse the directory already fetched for selection or pricing. Do not
         # make an additional network call for manually entered or unknown IDs.
         supported = self.prices.json_models
+        schemas = self.prices.schema_models
         return OpenRouter(self.key, max_tokens=max_tokens, gate=self.gate,
-                          json_models=self.json_models if supported is None else supported)
+                          json_models=self.json_models if supported is None else supported,
+                          schema_models=self.schema_models if schemas is None else schemas)
 
     def get(self, run_id):
         with self.lock:
@@ -823,10 +831,11 @@ class Workbench:
                     raise ValueError("原表决尚未完成或已中止")
                 session = run.agent
                 action = data.get("action")
-                if isinstance(run, Command) and action in ("exception", "dismiss"):
+                if isinstance(run, Command) and action in ("exception", "dismiss", "recheck"):
                     if run.info.get("userDecision") != "pending" or run.command["phase"] not in ("conflict", "approved"):
                         raise ValueError("该命令当前无需裁决")
                     if action == "dismiss":
+                        run.command.pop("canRecheck", None)
                         run.command["phase"] = "dismissed"
                         run.info["userDecision"] = "dismiss"
                         session.info["state"] = "dismissed"
@@ -837,10 +846,19 @@ class Workbench:
                             raise ValueError("项目宪法已更新，请重新发出命令")
                         if not run.task["demo"] and not self.key:
                             raise ValueError("请先配置 OpenRouter API 密钥")
-                        run.task["commandException"] = True
+                        if action == "recheck":
+                            if not run.command.get("canRecheck"):
+                                raise ValueError("没有需要重试的失败核对")
+                            # A confirmed conflict must survive retries of other seats.
+                            run.command["checks"] = {m: c for m, c in run.command["checks"].items()
+                                                     if "error" not in c}
+                            run.command["phase"] = "checking"
+                        else:
+                            run.task["commandException"] = True
+                            run.command["phase"] = "proposing"
+                        run.command.pop("canRecheck", None)
                         run.info.pop("userDecision")
                         run.info["state"] = "running"
-                        run.command["phase"] = "proposing"
                         session.info["state"] = "pending"
                         run.provider = Demo() if run.task["demo"] else self.client(run.task.get("maxTokens"))
                         run.configure(run.provider)

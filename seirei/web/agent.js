@@ -127,7 +127,7 @@ export function views({esc,btn,icon,parties={}}) {
       <div class="agent-members">${members.map(m=>{
         const poll=f?.polls?.[m.option];
         const score=scores?.[m.option]||poll?.scores.yes;
-        return btn("focus",`<span><strong>${esc(m.model)}</strong><small>${esc(m.option||progress[m.state])}${picked&&m.option===x.selected?" · 已采纳":""}${score?` · ${score.votes} 票`:""}${poll?.stopped?" · 超过 P，已停止":""}</small></span>
+        return btn("focus",`<span><strong>${esc(m.model)}</strong><small>${esc(m.option||progress[m.state])}${picked&&m.option===x.selected?" · 已采纳":""}${score?` · ${score.votes} 票`:""}${poll?.stopped?" · 否决率超过 P，本方案已淘汰":""}</small></span>
           <span>${plan.checks.length?m.tests.filter(t=>t.passed).length+" / "+plan.checks.length:"—"}</span>
           <span>${share(score,poll)}</span><span>${partiesFor(score,poll)}</span>`,
           `agent-grid ${row===m?"chosen":""}`,`data-id="${esc(m.model)}" aria-pressed="${row===m}"`);
