@@ -1,0 +1,217 @@
+"""Local, single-request estimates using the public OpenRouter price sheet."""
+
+import hashlib
+import json
+import math
+import threading
+import time
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from functools import cache
+from pathlib import Path
+
+from .router import OpenRouter, chat_messages, decision_prompt, generation_prompt, json_capable, proposal_prompt
+
+
+PRICE_TTL = 300
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+@cache
+def arena_scores():
+    """Read the same exact-ID JSON snapshot used for council weights, without running JS."""
+    source = (Path(__file__).parent / "web" / "council.js").read_text(encoding="utf-8")
+    data = source.partition("/* BEGIN ARENA JSON */")[2].partition("/* END ARENA JSON */")[0]
+    return json.loads(data)
+
+
+def has_weight(model):
+    score = arena_scores().get(model)
+    return type(score) in (float, int) and math.isfinite(score) and score > 0
+
+
+def require_weights(models):
+    for model in models:
+        if not has_weight(model):
+            raise ValueError(f"{model} 未设议会权重，请选择与 Arena 榜单 ID 精确匹配的模型")
+
+
+def top_settings(data):
+    k, limit = data.get("topK"), data.get("maxTokens")
+    mode = data.get("topKMode", "price")
+    if mode not in ("price", "performance"):
+        raise ValueError("请选择最低价或正向 Top K")
+    if data.get("demo") or data.get("allModels") or data.get("voting"):
+        raise ValueError("Top K 为单轮模式，不能与示例、全量或互评同时启用")
+    if type(k) is not int or k < 1:
+        raise ValueError("K 必须是正整数")
+    if type(limit) is not int or not 1 <= limit <= 1_000_000:
+        raise ValueError("每个模型的输出上限须为 1 至 1,000,000 个 token")
+    if type(data.get("paidOnly", False)) is not bool:
+        raise ValueError("仅付费模型设置无效")
+    extras = data.get("extraModels", [])
+    if not isinstance(extras, list) or any(
+            not isinstance(name, str) or not name.strip() or name.startswith("demo/") for name in extras):
+        raise ValueError("请提供有效的追加模型 ID 列表")
+    return {"topK": k, "topKMode": mode, "extraModels": list(dict.fromkeys(extras)),
+            "maxTokens": limit, "paidOnly": data.get("paidOnly", False),
+            "demo": False, "allModels": False, "models": []}
+
+
+def token_estimate(messages):
+    # Deterministic cross-tokenizer approximation including chat framing.
+    text = "".join(m["content"] for m in messages)
+    ascii_count = sum(c.isascii() for c in text)
+    return 3 + 4 * len(messages) + math.ceil(ascii_count / 3.5 + (len(text) - ascii_count) * 1.2)
+
+
+def matches(rule, tokens, now):
+    if rule.keys() - {"min_prompt_tokens", "utc_start", "utc_end", "utc_days",
+                      "prompt", "completion", "request", "internal_reasoning", "image", "audio",
+                      "input_cache_read", "input_cache_write", "input_cache_write_1h", "web_search"}:
+        return False
+    if "min_prompt_tokens" in rule and tokens <= rule["min_prompt_tokens"]:
+        return False
+    if "utc_days" in rule and WEEKDAYS[now.weekday()] not in rule["utc_days"]:
+        return False
+    if "utc_start" in rule or "utc_end" in rule:
+        begin, end = rule["utc_start"], rule["utc_end"]
+        clock = now.hour * 100 + now.minute
+        return begin <= clock < end if begin < end else clock >= begin or clock < end
+    return True
+
+
+def amount(value):
+    rate = Decimal(str(value))
+    if not rate.is_finite() or rate < 0:
+        raise ValueError("无有效单价")
+    return rate
+
+
+def model_estimate(model, tokens, limit, now):
+    architecture = model.get("architecture") or {}
+    if ("text" not in architecture.get("input_modalities", ["text"])
+            or architecture.get("output_modalities", ["text"]) != ["text"]
+            or architecture.get("tokenizer") == "Router"):
+        return None
+    if "endpoints" in model and "/api/v1/chat/completions" not in model["endpoints"]:
+        return None
+    # These specialized endpoints only extract fields, call tools or summarize.
+    if model["id"].partition(":")[0] in {"scaledown/extract", "scaledown/summarize", "scaledown/toolcall"}:
+        return None
+    supported = model.get("supported_parameters")
+    if supported is not None and "max_tokens" not in supported:
+        return None
+    provider = model.get("top_provider") or {}
+    windows = [v for v in (provider.get("context_length"), model.get("context_length")) if v]
+    context = min(windows) if windows else None
+    max_output = provider.get("max_completion_tokens")
+    if (context and tokens + limit > context) or (max_output and limit > max_output):
+        return None
+    pricing = dict(model["pricing"])
+    for rule in pricing.get("overrides") or []:
+        if matches(rule, tokens, now):
+            pricing.update(rule)
+    prompt = amount(pricing["prompt"])
+    completion = amount(pricing["completion"])
+    fixed = amount(pricing.get("request", 0))
+    input_cost, output_cost = prompt * tokens, completion * limit
+    total = input_cost + output_cost + fixed
+    return total, {"model": model["id"], "input": str(input_cost), "output": str(output_cost),
+                   "request": str(fixed), "total": str(total),
+                   "extraReasoning": amount(pricing.get("internal_reasoning", 0)) > 0}
+
+
+def quote(models, task, context, now):
+    if task.get("kind") == "decision":
+        args = decision_prompt(task["prompt"], context)
+    elif task.get("kind") == "proposals":
+        args = proposal_prompt(task)
+    else:
+        args = generation_prompt(task, context)
+    messages = chat_messages(*args)
+    tokens = token_estimate(messages)
+    limit, k = task["maxTokens"], task["topK"]
+    mode = task.get("topKMode", "price")
+    council = task.get("kind") in ("decision", "proposals")
+    scores = arena_scores() if mode == "performance" or council else None
+    extras = dict.fromkeys(task.get("extraModels", []))
+    if council:
+        require_weights(extras)
+    excluded = task["source"]["model"] if task.get("excludeAuthor") else None
+    if excluded in extras:
+        raise ValueError("发言模型已回避，请从追加名单中移除或取消回避")
+    available = {}
+    free = set()
+    for model in models:
+        try:
+            name = model["id"]
+            if not isinstance(name, str) or not name or name in available or name == excluded or name.startswith("demo/"):
+                continue
+            if scores is not None and not has_weight(name) and (council or name not in extras):
+                continue
+            item = model_estimate(model, tokens, limit, now)
+            if not item:
+                continue
+            if task["paidOnly"] and item[0] == 0:
+                free.add(name)
+                continue
+            if scores is not None and has_weight(name):
+                item[1]["arenaScore"] = scores[name]
+            available[name] = item
+        except (KeyError, ValueError, TypeError, InvalidOperation):
+            continue  # unknown, variable or invalid prices must never sort as free
+    for name in extras:
+        if name not in available:
+            if name in free:
+                raise ValueError(f"追加模型 {name} 本轮免费，请移除该模型或关闭「仅付费模型」")
+            raise ValueError(f"追加模型 {name} 无法用于本轮，请检查模型 ID、报价、上下文和输出上限，或移除该模型")
+    # Manual additions cannot replace an automatic pick or fill an unranked seat.
+    ranked = [item for name, item in available.items() if scores is None or has_weight(name)]
+    if len(ranked) < k:
+        if scores is not None:
+            raise ValueError(f"本轮符合条件且有 Arena 评分的模型只有 {len(ranked)} 个，请调低 K 或调整筛选条件")
+        raise ValueError(f"当前条件下可估价的模型只有 {len(ranked)} 个，请调低 K 或输出上限")
+
+    def order(item):
+        cost, row = item
+        return (-row["arenaScore"] if mode == "performance" else 0), cost, row["model"]
+
+    rows = [row for _, row in sorted(ranked, key=order)[:k]]
+    selected = {row["model"] for row in rows}
+    added = [available[name][1] for name in extras if name not in selected]
+    rows.extend(added)
+    totals = {key: str(sum(Decimal(row[key]) for row in rows))
+              for key in ("input", "output", "request", "total")}
+    fingerprint = json.dumps([messages, mode, k, list(extras), limit, task["paidOnly"], rows], sort_keys=True).encode()
+    return {"quoteId": hashlib.sha256(fingerprint).hexdigest(), "currency": "USD",
+            "topK": k, "extraCount": len(added), "extraTotal": str(sum(Decimal(row["total"]) for row in added)),
+            "topKMode": mode, "eligible": len(ranked), "inputTokens": tokens, "maxTokens": limit,
+            "items": rows, **totals}
+
+
+class PriceSheet:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._rows = ()
+        self.json_models = None
+        self._expires = 0
+
+    def catalog(self, *, confirm=False):
+        with self._lock:
+            if time.monotonic() >= self._expires:
+                if confirm:
+                    raise ValueError("价格目录已过期，请重新估价并确认")
+                rows = OpenRouter().request("models").get("data")
+                if not isinstance(rows, list) or not rows:
+                    raise ValueError("无法获取模型价格，请稍后重试")
+                self._rows = rows
+                self.json_models = json_capable(rows)
+                self._expires = time.monotonic() + PRICE_TTL
+            return self._rows
+
+    def estimate(self, task, context, *, confirm=False):
+        models = self.catalog(confirm=confirm)
+        result = quote(models, task, context, datetime.now(timezone.utc))
+        result["validSeconds"] = max(0, int(self._expires - time.monotonic()))
+        return result

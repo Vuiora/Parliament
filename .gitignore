@@ -1,0 +1,34 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+.congress/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+*.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+# Local credentials and private key material
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+.netrc
+.npmrc
+.pypirc
+.ssh/
+.aws/
+.secrets/
+secrets.*
+credentials.*
+*.local
+*.local.*
+.seirei/
+# Existing sessions may still use the previous data directory and package junction.
+.seiren/
+/seiren

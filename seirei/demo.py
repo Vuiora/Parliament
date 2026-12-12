@@ -1,0 +1,93 @@
+"""Offline fixtures for generation and voting. The checks run in real containers."""
+
+from pathlib import Path
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "example"
+MOTION = "是否应将全部自动化测试通过，设为代码部署的必要条件？"
+TOPIC = "怎样减少代码上线后的故障，同时保持交付速度？"
+PROPOSALS = {
+    "demo/opal": ("分批发布，异常时暂停扩量",
+                  "先向 5% 的用户发布，观察 30 分钟。若错误率比旧版高 0.5 个百分点以上，立即暂停并回滚。"
+                  "否则逐步扩大到 25%、50% 和全部用户。\n\n小流量阶段可能漏掉少见问题。试行四周，记录故障影响人数和发布耗时。"),
+    "demo/cobalt": ("按改动风险划分测试范围",
+                    "文档和样式改动只运行相关检查，涉及数据写入和权限的改动运行全套测试。"
+                    "无法确定影响范围时也运行全套测试。\n\n每天补跑一次全套测试。若连续两次发现漏测，暂停分级并修订规则。"),
+    "demo/amber": ("给高风险改动增加独立复核",
+                   "涉及数据迁移或权限变化时，由另一位维护者核对回滚步骤和测试结果。其余改动沿用现有流程。"
+                   "\n\n复核可能增加等待时间。每周跟踪等待时长和遗漏的缺陷，四周后决定是否继续。"),
+}
+SEATS = [f"demo/seat-{i:02}" for i in range(1, 91)]
+OPTIONS = {
+    "demo": True,
+    "prompt": "修复 slugify 函数，让文章标题可以转换成适合 URL 的短链接。保留中文和带重音的字母，英文转为小写。",
+    "criteria": "将连续的空格、标点和下划线合并为一个短横线，去掉首尾短横线。空输入返回空字符串。只使用 Python 标准库。",
+    "files": ["slug.py", "test_slug.py"],
+    "editable": ["slug.py"],
+    "support": [],
+    "models": ["demo/opal", "demo/cobalt", "demo/amber"],
+    "checks": [
+        {"name": "英文与数字", "command": "python -m unittest test_slug.SlugTests.test_english"},
+        {"name": "多语言支持", "command": "python -m unittest test_slug.SlugTests.test_unicode"},
+        {"name": "边界处理", "command": "python -m unittest test_slug.SlugTests.test_edges"},
+    ],
+    "voting": True,
+}
+
+SOLUTIONS = {
+    "demo/opal": (
+        "用 Unicode 正则合并分隔符，同时保留各语言的字母和数字。",
+        'import re\n\n\ndef slugify(title):\n    return re.sub(r"[\\W_]+", "-", title.lower()).strip("-")\n',
+    ),
+    "demo/cobalt": (
+        "仅保留小写英文字母和数字，连续分隔符替换为短横线。",
+        'import re\n\n\ndef slugify(title):\n    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")\n',
+    ),
+    "demo/amber": (
+        "逐个判断 Unicode 字符，用 split 和 join 合并全部分隔符。",
+        'def slugify(title):\n    words = "".join(c if c.isalnum() else " " for c in title.lower())\n    return "-".join(words.split())\n',
+    ),
+}
+
+
+class Demo:
+    def propose(self, model, task):
+        title, content = PROPOSALS[model]
+        return {"title": title, "content": content}
+
+    def decide(self, model, question, context):
+        if "agent" in context:
+            if model == "demo/cobalt":
+                return {"choice": "no", "reason": "建议先补充更多输入边界的测试。"}
+            return {"choice": "yes", "reason": "目标清晰，修改范围明确，可在示例副本中验证。"}
+        if model in SEATS:
+            index = SEATS.index(model)
+            if "statement" in context:
+                if index < 60:
+                    return {"choice": "yes", "reason": "方向可行，建议先小范围验证，再决定是否推广。"}
+                if index < 84:
+                    return {"choice": "no", "reason": "目前的论据不足以证明收益能够覆盖实施成本。"}
+                return {"choice": "abstain", "reason": "需要更多实际运行数据。"}
+            if index < 57:
+                reasons = ["能在发布之前拦截已知回归。", "同一套验收标准更容易复核。", "可以减少紧急回滚次数。"]
+                return {"choice": "yes", "reason": reasons[index % 3]}
+            if index < 86:
+                reasons = ["偶发失败的非关键测试可能阻塞紧急修复。", "建议按风险分级，只要求关键测试全部通过。"]
+                return {"choice": "no", "reason": reasons[index % 2]}
+            return {"choice": "abstain", "reason": "缺少测试稳定性和紧急发布流程的信息。"}
+        if not all(t["passed"] for t in context["tests"]):
+            return {"choice": "no", "reason": "方案仍有未通过的验收测试。"}
+        if model == "demo/cobalt":
+            return {"choice": "no", "reason": "建议补充超长标题的测试后再采用。"}
+        return {"choice": "yes", "reason": "该方案已通过给定的全部验收测试。"}
+
+    def generate(self, model, task, snapshot):
+        summary, content = SOLUTIONS[model]
+        return {"summary": summary, "files": [{"path": "slug.py", "content": content}]}
+
+    def vote(self, model, task, choices):
+        preferred = "isalnum" if model == "demo/opal" else r"[\W_]"
+        choice = next((c for c in choices if preferred in c["diff"]), choices[0])
+        return {"choice": choice["id"], "reason": "示例票 · 偏好" +
+                ("逐字符处理" if preferred == "isalnum" else "简洁的正则表达式")}
+
+    adopt = vote

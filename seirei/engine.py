@@ -1,0 +1,644 @@
+"""Concurrent generation, independent checks, blind voting and explicit deployment."""
+
+import copy
+import re
+import secrets
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+from .demo import Demo, MOTION, OPTIONS, SEATS, SOLUTIONS, TOPIC
+from . import agent, factions
+from .pricing import PriceSheet, has_weight, require_weights, top_settings
+from .limits import RequestGate
+from .project import Snapshot
+from .router import OpenRouter, ReplyError
+
+
+def field(value, limit, label, optional=False):
+    if (not isinstance(value, str) or "\0" in value or len(value) > limit
+            or (not optional and not value.strip())):
+        raise ValueError(f"请检查{label}（最多 {limit} 个字符）")
+    return value.strip()
+
+
+ACTIVE = ("running", "voting", "stopping")
+PANEL_SIZE = 6
+
+
+def selection(data, allow_demo, catalog=()):
+    demo = data.get("demo") is True
+    if demo and not allow_demo:
+        raise ValueError("示例模式仅能用于内置示例项目")
+    models = data.get("models")
+    full = data.get("allModels") is True
+    if full:
+        if demo or not catalog or models != list(catalog):
+            raise ValueError("模型目录已更新或为空，请重新勾选使用所有模型")
+        if data.get("confirmedCount") != len(models) or type(data.get("confirmedCount")) is not int:
+            raise ValueError("全量模式需要确认模型数量")
+    elif not isinstance(models, list) or not 1 <= len(models) <= 6:
+        raise ValueError("请选择 1 至 6 个模型")
+    for model in models:
+        if (not isinstance(model, str) or (not full and
+                (len(model) > 150 or not re.fullmatch(r"~?[\w.-]+/[\w./:+~-]+", model, re.ASCII)))
+                or (demo and model not in SOLUTIONS) or (not demo and model.startswith("demo/"))):
+            raise ValueError("请使用有效的模型 ID，例如 provider/model")
+    if len(set(models)) != len(models):
+        raise ValueError("请勿重复选择模型")
+    return {"demo": demo, "models": list(models), "allModels": full}
+
+
+def validate(data, allow_demo, catalog=()):
+    return code_task(data, selection(data, allow_demo, catalog))
+
+
+def code_task(data, chosen):
+    demo, models = chosen["demo"], chosen["models"]
+    if demo:
+        data = OPTIONS | {"models": models, "voting": data.get("voting", True)}
+    if data.get("new"):
+        raise ValueError("模型会自动安排新文件，请刷新工作台后重试")
+    checks = data.get("checks")
+    if not isinstance(checks, list) or not 1 <= len(checks) <= 8:
+        raise ValueError("请设置 1 至 8 项测试")
+    if not all(isinstance(c, dict) for c in checks):
+        raise ValueError("测试格式错误")
+    return {
+        **chosen, "voting": data.get("voting") is True and len(models) > 1,
+        "prompt": field(data.get("prompt"), 8000, "任务描述"),
+        "criteria": field(data.get("criteria", ""), 4000, "完成标准", optional=True),
+        "checks": [{"name": field(c.get("name"), 60, "测试名称"),
+                    "command": field(c.get("command"), 1000, "测试命令")} for c in checks],
+        "files": data.get("files", []), "editable": data.get("editable", []),
+        "support": data.get("support", []),
+    }
+
+
+def describe(exc):
+    if isinstance(exc, ValueError):
+        return str(exc)[:400]
+    if isinstance(exc, OSError):
+        return f"本地操作失败，请检查文件或 Docker 访问权限（{exc.__class__.__name__}）"
+    return f"执行失败（{exc.__class__.__name__}）"
+
+
+def failure(exc):
+    info = {"error": describe(exc)}
+    if isinstance(exc, ReplyError):
+        info["replyIssue"] = exc.kind
+    return info
+
+
+class Job:
+    def __init__(self, task, provider):
+        self.lock = threading.RLock()
+        self.stopped = threading.Event()
+        self.task = task
+        self.provider = provider
+        self.id = secrets.token_hex(8)
+        self.rows = [{"model": m, "state": "waiting"} for m in task["models"]]
+        self.info = {
+            "id": self.id, "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "task": task, "state": "running", "rows": self.rows, "recommended": None, "deployed": None,
+        }
+        if isinstance(provider, OpenRouter):
+            provider.stopped = self.stopped
+            provider.report_limit = self.report_limit
+
+    def report_limit(self, model, delay, retry):
+        with self.lock:
+            stats = self.info.setdefault("limits", {"hits": 0, "scheduled": 0})
+            stats["hits"] += 1
+            stats["scheduled"] += int(retry)
+            stats.update(model=model, delay=round(delay, 1), retry=retry)
+
+    def view(self, short=False, focus=None):
+        with self.lock:
+            if short:
+                return {k: self.info[k] for k in ("id", "time", "state", "recommended", "deployed")} | {
+                    "prompt": self.task["prompt"][:100], "count": len(self.rows), "demo": self.task["demo"],
+                    "kind": self.task.get("kind", "code"), "allModels": self.task.get("allModels", False),
+                    "topK": self.task.get("topK"), "topKMode": self.task.get("topKMode"),
+                    "agentState": self.info.get("execution", {}).get("state"),
+                }
+            if (self.task.get("allModels") or len(self.rows) > PANEL_SIZE) and "ballots" in self.info:
+                # Never re-send hundreds of diffs and test logs on every progress poll.
+                selected = focus or self.info["recommended"] or self.rows[0]["model"]
+                rows = [row if row["model"] == selected else {
+                    "model": row["model"], "state": row["state"], "score": row["score"],
+                    "votes": row["votes"], "passed": row.get("passed"),
+                    "error": row.get("error"),
+                    "replyIssue": row.get("replyIssue"),
+                    "tests": [{"passed": t["passed"]} for t in row["tests"]]
+                } for row in self.rows]
+                return copy.deepcopy(self.info | {"rows": rows})
+            return copy.deepcopy(self.info)
+
+    def cancel(self):
+        with self.lock:
+            if self.info["state"] in ACTIVE:
+                self.stopped.set()
+                self.info["state"] = "stopping"
+
+    def execute(self):
+        try:
+            self.process()
+        except Exception as exc:
+            with self.lock:
+                self.info.update(state="failed", error=describe(exc))
+        finally:
+            with self.lock:
+                if self.stopped.is_set():
+                    for row in self.rows:
+                        if row["state"] in ("waiting", "generating", "testing", "voting") or (
+                                row["state"] == "error" and row.get("error") == "已停止等待模型请求"):
+                            row.pop("error", None)
+                            row["state"] = "cancelled"
+                    self.info.update(state="cancelled", recommended=None)
+                self.provider = None
+
+
+class Proposals(Job):
+    def write(self, row):
+        with self.lock:
+            if self.stopped.is_set():
+                return
+            row["state"] = "generating"
+        try:
+            answer = self.provider.propose(row["model"], self.task)
+            title = field(answer.get("title"), 120, "提案标题")
+            content = field(answer.get("content"), 4000, "提案正文")
+            with self.lock:
+                row.update(state="proposed", title=title, content=content)
+        except Exception as exc:
+            with self.lock:
+                row.update(state="error", **failure(exc))
+
+    def process(self):
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(self.write, self.rows))
+        with self.lock:
+            if not self.stopped.is_set():
+                if any(row["state"] == "proposed" for row in self.rows):
+                    self.info["state"] = "collected"
+                else:
+                    self.info.update(state="failed", error="没有收到完整提案，请查看各模型的返回情况")
+
+    def view(self, short=False, focus=None):
+        if short or len(self.rows) <= 6:
+            return super().view(short, focus)
+        with self.lock:
+            # Large panels only need one full text alongside their titles.
+            selected = focus or next((r["model"] for r in self.rows if r.get("content")), None)
+            rows = [r if r["model"] == selected else {k: v for k, v in r.items() if k != "content"}
+                    for r in self.rows]
+            return copy.deepcopy(self.info | {"rows": rows})
+
+
+class Decision(Job):
+    def __init__(self, task, context, provider):
+        super().__init__(task, provider)
+        self.context = context
+        self.agent = None
+
+    def view(self, short=False, focus=None):
+        if short or not self.agent:
+            return super().view(short, focus)
+        with self.lock:
+            return copy.deepcopy(self.info | {"execution": self.agent.view(focus)})
+
+    def cast(self, row):
+        with self.lock:
+            if self.stopped.is_set():
+                return
+            row["state"] = "voting"
+        try:
+            result = self.provider.decide(row["model"], self.task["prompt"], self.context)
+            choice = result.get("choice")
+            if choice not in ("yes", "no", "abstain"):
+                raise ReplyError("format", "模型未明确同意、否决或弃权")
+            reason = field(result.get("reason", ""), 1200, "表决理由", optional=True)
+            with self.lock:
+                row.update(state=choice, reason=reason)
+        except Exception as exc:
+            with self.lock:
+                row.update(state="error", **failure(exc))
+
+    def process(self):
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(self.cast, self.rows))
+        with self.lock:
+            if not self.stopped.is_set():
+                if self.agent:
+                    self.agent.decide(self.rows)
+                self.info["state"] = "finished"
+
+    def execute_agent(self, provider, sandbox):
+        try:
+            digest = sandbox.check() if self.agent.plan["checks"] else None
+            self.agent.execute(provider, sandbox, digest, self.lock, self.stopped, failure)
+        except Exception as exc:
+            with self.lock:
+                self.agent.info.update(state="failed", error=describe(exc))
+        finally:
+            with self.lock:
+                if self.stopped.is_set():
+                    self.agent.cancel()
+                # The original ballot remains complete even if execution failed or stopped.
+                self.info["state"] = "finished"
+
+
+class Run(Job):
+    def __init__(self, task, snapshot, sandbox, digest, provider):
+        super().__init__(task, provider)
+        self.snapshot = snapshot
+        self.sandbox = sandbox
+        self.digest = digest
+        self.changes = {}
+        for row in self.rows:
+            row.update(tests=[], score=None, votes=0)
+        self.info.update(ballots=[], image=sandbox.image, digest=digest)
+
+    def evaluate(self, row):
+        model = row["model"]
+        try:
+            with self.lock:
+                if self.stopped.is_set():
+                    return
+                row["state"] = "generating"
+            result = self.provider.generate(model, self.task, self.snapshot)
+            changes = self.snapshot.changes(result.get("files"))
+            with self.lock:
+                self.changes[model] = changes
+                row.update(state="testing", summary=str(result.get("summary", ""))[:600],
+                           diff=self.snapshot.diff(changes), paths=list(changes))
+            inputs = self.snapshot.support | self.snapshot.files | changes
+            for check in self.task["checks"]:
+                if self.stopped.is_set():
+                    return
+                outcome = self.sandbox.run(self.digest, inputs, check["command"])
+                with self.lock:
+                    row["tests"].append(check | outcome)
+            with self.lock:
+                row.update(state="tested", passed=sum(t["passed"] for t in row["tests"]))
+        except Exception as exc:
+            with self.lock:
+                row.update(state="error", **failure(exc))
+
+    def vote(self, eligible, judge):
+        if self.stopped.is_set():
+            return
+        order = list(eligible)
+        secrets.SystemRandom().shuffle(order)
+        labels = {chr(65 + index): row for index, row in enumerate(order)}
+        choices = [{"id": label, "diff": row["diff"],
+                    "tests": [test["passed"] for test in row["tests"]]}
+                   for label, row in labels.items()]
+        try:
+            answer = self.provider.vote(judge, self.task, choices)
+            if answer.get("choice") not in labels:
+                raise ValueError("未选择有效方案")
+            winner = labels[answer["choice"]]
+            reason = field(answer.get("reason"), 1200, "投票理由")
+            with self.lock:
+                winner["votes"] += 1
+                self.info["ballots"].append({"judge": judge, "winner": winner["model"], "reason": reason})
+        except Exception as exc:
+            with self.lock:
+                self.info["ballots"].append({"judge": judge, **failure(exc)})
+
+    def process(self):
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(self.evaluate, self.rows))
+            tested = [row for row in self.rows if row["state"] == "tested"]
+            eligible = [row for row in tested if row["passed"] > 0]
+            if self.task["voting"] and len(eligible) >= 2:
+                with self.lock:
+                    if self.stopped.is_set():
+                        return
+                    self.info["state"] = "voting"
+                # Deal a shuffled cycle. Each candidate's exposure differs by at most one.
+                order = list(eligible)
+                secrets.SystemRandom().shuffle(order)
+                n = len(order)
+                size = min(n, PANEL_SIZE)
+                panels = ([order[(i * size + j) % n] for j in range(size)] for i in range(len(self.rows)))
+                list(pool.map(self.vote, panels, self.task["models"]))
+        with self.lock:
+            if self.stopped.is_set():
+                return
+            votes = sum(row["votes"] for row in tested)
+            for row in tested:
+                share = row["passed"] / len(self.task["checks"])
+                score = 80 * share + 20 * row["votes"] / votes if votes else 100 * share
+                row.update(score=round(score, 2), state="scored")
+            if eligible:
+                winner = max(eligible, key=lambda r: (r["score"], r["passed"]))
+                self.info.update(state="ready", recommended=winner["model"])
+            else:
+                self.info.update(state="failed", error="没有候选方案通过至少一项测试，无法部署")
+
+    def deploy(self, model, confirm):
+        with self.lock:
+            if self.info["state"] != "ready" or confirm is not True:
+                raise ValueError("评测尚未就绪、已经部署或缺少确认")
+            if not any(row["model"] == model and row.get("passed", 0) for row in self.rows):
+                raise ValueError("只能部署本次评测中通过至少一项测试的方案")
+            self.snapshot.deploy(self.changes[model])
+            self.info.update(state="deployed", deployed=model)
+
+
+class Workbench:
+    def __init__(self, root, sandbox, key="", allow_demo=False):
+        self.root = root
+        self.sandbox = sandbox
+        self.key = key
+        self.allow_demo = allow_demo
+        self.runs = {}
+        self.catalog = ()
+        self.json_models = frozenset()
+        self.prices = PriceSheet()
+        self.classifying = False
+        self.gate = RequestGate()
+        self.lock = threading.RLock()
+
+    def models(self):
+        directory = OpenRouter()
+        models = directory.models()
+        if not models:
+            raise ValueError("模型目录为空，请稍后重试")
+        with self.lock:
+            self.catalog = tuple(models)
+            self.json_models = directory.json_models
+        return models
+
+    def client(self, max_tokens):
+        # Reuse the directory already fetched for selection or pricing. Do not
+        # make an additional network call for manually entered or unknown IDs.
+        supported = self.prices.json_models
+        return OpenRouter(self.key, max_tokens=max_tokens, gate=self.gate,
+                          json_models=self.json_models if supported is None else supported)
+
+    def get(self, run_id):
+        with self.lock:
+            if run_id not in self.runs:
+                raise ValueError("评测记录不存在或已过期")
+            return self.runs[run_id]
+
+    def history(self):
+        with self.lock:
+            return [run.view(short=True) for run in reversed(self.runs.values())]
+
+    def statement_task(self, data, source, chosen):
+        """Resolve the actual text locally. Never trust client-supplied quotations."""
+        run = self.get(source["id"])
+        author, kind = source.get("model"), source.get("type")
+        if run.task["demo"] != chosen["demo"] or run.info["state"] in ACTIVE:
+            raise ValueError("请在同一模式下选择已结束的任务")
+        row = next((r for r in run.rows if r["model"] == author), None)
+        if not row:
+            raise ValueError("找不到对应的发言模型")
+        if kind == "proposal" and isinstance(run, Proposals) and row["state"] == "proposed":
+            title, content = row["title"], row["content"]
+            question = f"是否采纳提案「{title}」？"
+        elif kind == "speech" and isinstance(run, Decision) and row["state"] in ("yes", "no", "abstain"):
+            title, content = "议会发言", row.get("reason")
+            question = "是否赞同这段议会发言中的观点？"
+        elif kind == "summary" and isinstance(run, Run):
+            title, content = "方案说明", row.get("summary")
+            question = "是否赞同这份方案说明中的建议？"
+        elif kind == "ballot" and isinstance(run, Run):
+            title = "评审理由"
+            content = next((b["reason"] for b in run.info["ballots"]
+                            if b["judge"] == author and b.get("winner")), None)
+            question = "是否赞同这段评审理由中的观点？"
+        else:
+            raise ValueError("原任务没有对应的提案或发言")
+        if not content or not content.strip():
+            raise ValueError("这段发言没有可供表决的内容")
+        exclude = data.get("excludeAuthor", True)
+        if type(exclude) is not bool or (exclude and author in chosen["models"]):
+            raise ValueError("已启用回避，请从表决名单中移除发言模型")
+        statement = {"title": title, "content": content, "topic": run.task["prompt"],
+                     "background": run.task.get("criteria", "")}
+        criteria = field(data.get("criteria", ""), 4000, "表决要求", optional=True)
+        task = chosen | {"kind": "decision", "prompt": question, "statement": statement,
+                         "criteria": criteria, "excludeAuthor": exclude,
+                         "source": {"id": run.id, "model": author, "type": kind}}
+        return task, {"statement": statement, "criteria": criteria}
+
+    def decision_task(self, data, chosen):
+        source = data.get("source")
+        demo = data.get("demo") is True
+        if demo and source is None:
+            if not self.allow_demo or data.get("allModels"):
+                raise ValueError("示例议题不可使用线上模型")
+            task = {"demo": True, "allModels": False, "models": SEATS, "prompt": MOTION}
+            context = {}
+        else:
+            task = chosen
+            if source is None:
+                task["prompt"] = field(data.get("prompt"), 8000, "议题")
+                task["criteria"] = field(data.get("criteria", ""), 4000, "议题背景", optional=True)
+                context = {"background": task["criteria"]}
+            else:
+                if not isinstance(source, dict) or not isinstance(source.get("id"), str):
+                    raise ValueError("缺少原评测")
+                if "type" in source:
+                    return self.statement_task(data, source, chosen)
+                run = self.get(source["id"])
+                if (not isinstance(run, Run) or run.info["state"] not in ("ready", "deployed")
+                        or run.task["demo"] != demo):
+                    raise ValueError("请选择同一模式下已完成评测的代码方案")
+                row = next((r for r in run.rows if r["model"] == source.get("model")), None)
+                if not row or row["state"] != "scored":
+                    raise ValueError("候选方案不存在或未评分")
+                task["source"] = {"id": run.id, "model": row["model"]}
+                task["prompt"] = "是否采用该代码方案完成以下任务？\n" + run.task["prompt"]
+                context = {"criteria": run.task["criteria"], "diff": row["diff"],
+                           "tests": [{"name": t["name"], "passed": t["passed"]} for t in row["tests"]]}
+        return task | {"kind": "decision"}, context
+
+    def prepare(self, data):
+        kind = data.get("kind", "code")
+        if kind not in ("code", "decision", "proposals"):
+            raise ValueError("未知任务类型")
+        if data.get("extraModels") and "topK" not in data:
+            raise ValueError("请先启用 Top K 再追加模型")
+        demo = data.get("demo") is True
+        source = data.get("source") if kind == "decision" else None
+        statement = isinstance(source, dict) and "type" in source
+        if "agent" in data:
+            if kind != "decision" or (source is not None and not statement):
+                raise ValueError("请通过独立议题或提案发起 Agent 任务")
+            if demo:
+                if not self.allow_demo or source is not None or "topK" in data or data.get("allModels"):
+                    raise ValueError("Agent 示例仅可在内置示例项目中使用")
+                plan = agent.settings({}, demo=True)
+                task = {"kind": "decision", "demo": True, "allModels": False, "models": OPTIONS["models"],
+                        "prompt": OPTIONS["prompt"], "criteria": OPTIONS["criteria"], "agent": plan}
+                return task, {"background": task["criteria"], "agent": agent.scope(plan)}
+        exclude = source.get("model") if statement and data.get("excludeAuthor", True) else None
+        council = kind in ("decision", "proposals") and not demo
+        if "topK" in data:
+            chosen = top_settings(data)
+            if council:
+                require_weights(chosen["extraModels"])
+        elif demo and (kind == "proposals" or statement):
+            if not self.allow_demo or data.get("allModels"):
+                raise ValueError("只能在示例项目中使用模拟提案与表决")
+            models = SEATS if statement else OPTIONS["models"]
+            chosen = {"demo": True, "models": [m for m in models if m != exclude], "allModels": False}
+        elif kind == "decision" and demo and source is None:
+            return self.decision_task(data, None)
+        else:
+            catalog = self.catalog
+            if council and data.get("allModels"):
+                catalog = [m for m in catalog if m != exclude and has_weight(m)]
+                if not catalog:
+                    raise ValueError("当前目录没有符合条件的有权重模型，请刷新模型目录")
+            chosen = selection(data, self.allow_demo, catalog)
+            if council:
+                require_weights(chosen["models"])
+        if kind == "proposals":
+            prompt = TOPIC if demo else field(data.get("prompt"), 8000, "提案主题")
+            criteria = "" if demo else field(data.get("criteria", ""), 4000, "提案要求", optional=True)
+            return chosen | {"kind": kind, "prompt": prompt, "criteria": criteria}, None
+        if kind == "decision":
+            task, context = self.decision_task(data, chosen)
+            if "agent" in data:
+                plan = agent.settings(data["agent"])
+                task["agent"] = plan
+                context["agent"] = agent.scope(plan)
+            return task, context
+        task = code_task(data, chosen)
+        return task, Snapshot.take(self.root, task["files"], task["editable"], task["support"])
+
+    def estimate(self, data):
+        if "topK" not in data:
+            raise ValueError("请填写 Top K 模型数量")
+        task, context = self.prepare(data)
+        if "agent" in task:
+            agent.snapshot(self.root, task["agent"])
+        return self.prices.estimate(task, context)
+
+    def prepare_retry(self, data):
+        previous = self.get(field(data.get("retryOf"), 64, "原任务编号"))
+        if "agent" in previous.task or "agent" in data:
+            raise ValueError("Agent 任务请按完整授权范围重新表决，不能用补试代替原决议")
+        if previous.task["demo"] or previous.info["state"] in ACTIVE or data.get("demo"):
+            raise ValueError("只能补试已结束的线上任务")
+        selected = selection({"models": data.get("models")}, False)["models"]
+        if previous.task.get("kind") in ("decision", "proposals"):
+            require_weights(selected)
+        limited = {r["model"] for r in previous.rows if r.get("state") == "error"
+                   and r.get("error", "").startswith("OpenRouter HTTP 429")}
+        if not set(selected) <= limited:
+            raise ValueError("只能补试原任务中受到限流的模型")
+        task = {k: v for k, v in previous.task.items()
+                if k not in ("estimate", "topK", "topKMode", "extraModels", "paidOnly")}
+        task.update(models=selected, allModels=False, retryOf=previous.id)
+        if isinstance(previous, Run):
+            task["voting"] = False
+            fresh = Snapshot.take(self.root, task["files"], task["editable"], task["support"])
+            if fresh.files != previous.snapshot.files or fresh.support != previous.snapshot.support:
+                raise ValueError("项目文件已变更，请新建评测")
+            return task, fresh
+        return task, getattr(previous, "context", None)
+
+    def classify(self, data):
+        confirmed = data.get("confirm") is True
+        judge = data.get("judge")
+        quote, parts = factions.inputs(self.prices.catalog(confirm=confirmed), judge, data.get("models"))
+        if not confirmed:
+            return quote
+        if quote["quote"] != data.get("quote"):
+            raise ValueError("判别模型、名单或价格已改变，请重新估价")
+        with self.lock:
+            if not self.key:
+                raise ValueError("请先配置 OpenRouter API 密钥")
+            if self.classifying or any(r.view(True)["state"] in ACTIVE for r in self.runs.values()):
+                raise ValueError("请等待当前任务完成")
+            self.classifying = True
+            client = self.client(factions.OUTPUT_LIMIT)
+        try:
+            return {"assignments": factions.classify(client, judge, parts)}
+        finally:
+            with self.lock:
+                self.classifying = False
+
+    def start(self, data):
+        with self.lock:
+            if self.classifying or any(r.view(True)["state"] in ACTIVE for r in self.runs.values()):
+                raise ValueError("请等待当前任务完成")
+            demo = data.get("demo") is True
+            if not demo and not self.key:
+                raise ValueError("请先配置 OpenRouter API 密钥")
+            task, context = self.prepare_retry(data) if "retryOf" in data else self.prepare(data)
+            if "topK" in task:
+                estimate = self.prices.estimate(task, context, confirm=True)
+                selected = [row["model"] for row in estimate["items"]]
+                if data.get("quoteId") != estimate["quoteId"] or data.get("models") != selected:
+                    raise ValueError("任务、排序、模型名单或价格已变化，请重新估价并确认")
+                task.update(models=selected, estimate=estimate)
+            provider = Demo() if demo else self.client(task.get("maxTokens"))
+            if task.get("kind") == "proposals":
+                run = Proposals(task, provider)
+            elif task.get("kind") == "decision":
+                run = Decision(task, context, provider)
+                if "agent" in task:
+                    task["agentGroups"] = agent.roster(task["models"], data.get("agentGroups"), demo)
+                    run.agent = agent.Session(self.root, task, agent.snapshot(self.root, task["agent"]))
+                    run.info["execution"] = run.agent.info
+            else:
+                digest = self.sandbox.check()
+                run = Run(task, context, self.sandbox, digest, provider)
+            self.runs[run.id] = run
+            while len(self.runs) > 20 or sum(len(r.rows) for r in self.runs.values()) > 2000:
+                if len(self.runs) == 1:
+                    break
+                del self.runs[next(iter(self.runs))]
+            threading.Thread(target=run.execute, daemon=True).start()
+            return run.view()
+
+    def agent_action(self, data):
+        with self.lock:
+            run = self.get(field(data.get("id"), 64, "原决议编号"))
+            if not isinstance(run, Decision) or not run.agent or data.get("confirm") is not True:
+                raise ValueError("请在已表决的 Agent 任务中确认操作")
+            if self.classifying or any(r.view(True)["state"] in ACTIVE for r in self.runs.values()):
+                raise ValueError("请等待当前任务完成")
+            with run.lock:
+                if run.info["state"] != "finished":
+                    raise ValueError("原表决尚未完成或已中止")
+                session = run.agent
+                action = data.get("action")
+                if action == "rule":
+                    session.rule(data.get("choice"), field(data.get("reason"), 1200, "裁决理由"))
+                elif action == "resolve":
+                    session.resolve(data.get("choice"), field(data.get("reason"), 1200, "终选裁决理由"))
+                elif action == "apply":
+                    session.apply(data.get("previewId"))
+                elif action == "start":
+                    if not run.task["demo"] and not self.key:
+                        raise ValueError("请先配置 OpenRouter API 密钥")
+                    session.begin()
+                    run.stopped.clear()
+                    provider = Demo() if run.task["demo"] else self.client(session.plan["maxTokens"])
+                    if isinstance(provider, OpenRouter):
+                        provider.stopped = run.stopped
+                        provider.report_limit = run.report_limit
+                    run.info["state"] = "running"
+                    threading.Thread(target=run.execute_agent, args=(provider, self.sandbox), daemon=True).start()
+                else:
+                    raise ValueError("不支持的 Agent 操作")
+                return run.view()
+
+    def deploy(self, run_id, model, confirm):
+        with self.lock:
+            run = self.get(run_id)
+            if not isinstance(run, Run):
+                raise ValueError("表决记录不能直接部署")
+            run.deploy(model, confirm)
+            return run.view(focus=model)
