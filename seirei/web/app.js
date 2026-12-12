@@ -712,7 +712,9 @@ function priceRecord(task) {
 }
 function replyBanner(run) {
   if (run.task.demo) return "";
-  const checks=Object.entries(run.command?.checks||{}).map(([model,check])=>({model,...check}));
+  // Resolved check errors stay in the command record, separate from live ballot failures.
+  const checks=run.task.commandException||run.command?.phase==="dismissed"?[]:
+    Object.entries(run.command?.checks||{}).map(([model,check])=>({model,...check}));
   const proposalStages=[checks,run.rows,run.command?.seats,run.jev?.errors?.filter(e=>/^C\d+$/.test(e.topic))];
   const truncated=run.command&&proposalStages.some(rows=>rows?.some(r=>r.replyIssue==="length"));
   const stages=[
@@ -737,7 +739,7 @@ function replyBanner(run) {
   return `<div class="rate-box reply-issues">
     <div class="line tools"><b>未采用的回复 · ${lines.length} 条</b><div class="grow"></div>
       ${!config.jsonReplies?`<a href="http://127.0.0.1:8771/${entry}" target="_blank" rel="noopener">打开新版工作台 ↗</a>`:""}</div>
-    <p>${esc(summary)}。${run.task.kind==="decision"?"无效选票不计入同意或否决。":""}格式错误不会自动重发。</p>
+    <p>${esc(summary)}。${run.command&&["checking","conflict"].includes(run.command.phase)?"宪法核对未完成，不代表议员否决。":run.task.kind==="decision"?"无效选票不计入同意或否决。":""}格式错误不会自动重发。</p>
     ${counts.has("legacy")?`<p>旧版未记录具体原因，无法区分截断、空回复与格式错误。新版会分类显示，原任务和密钥留在当前端口。</p>`:""}
     ${truncated&&canLimit(run.task)?`<p>可调高提案与讨论上限后重新征集。新一轮需要单独确认，原任务不受影响。</p>
       ${btn("reviseLimit","调整上限并新建命令草稿","outline compact")}`:

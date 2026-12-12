@@ -861,6 +861,8 @@ class Workbench:
                         run.info["state"] = "running"
                         session.info["state"] = "pending"
                         run.provider = Demo() if run.task["demo"] else self.client(run.task.get("maxTokens"))
+                        if isinstance(run.provider, OpenRouter):
+                            run.provider.retry_checks = action == "recheck"
                         run.configure(run.provider)
                         threading.Thread(target=run.execute, daemon=True).start()
                 elif action == "rule":

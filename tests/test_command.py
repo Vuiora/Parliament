@@ -221,6 +221,49 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(last["execution"]["members"])
         self.sandbox.check.assert_not_called()
 
+    def test_qwen_flash_check_and_explicit_recheck_use_distinct_formats(self):
+        del self.app.client
+        self.save("先核对")
+        qwen = "qwen/qwen3.5-flash-02-23"
+        models = [{"id": qwen, "pricing": {"prompt": "0", "completion": "0"},
+                   "supported_parameters": ["max_tokens", "structured_outputs", "response_format",
+                                            "reasoning", "tools", "tool_choice"]}]
+        task = self.task | {"topK": 1, "models": [qwen], "maxTokens": 4096, "agentGroups": {qwen: "build"}}
+        calls = []
+
+        def answer(endpoint, body=None):
+            if endpoint == "models":
+                return {"data": models}
+            calls.append(body)
+            if len(calls) == 1:
+                return {"choices": [{"finish_reason": "stop", "message": {"content": '"PRIVATE"'}}]}
+            tool = {"type": "function", "function": {"name": "report_constitution_check",
+                                                     "arguments": '{"conflict":"仍有冲突"}'}}
+            return {"choices": [{"finish_reason": "tool_calls", "message": {"content": None, "tool_calls": [tool]}}]}
+
+        with patch.object(OpenRouter, "request", side_effect=answer):
+            task["quoteId"] = self.app.estimate(task)["quoteId"]
+            first = self.wait(self.app.start(task))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["response_format"], {"type": "json_object"})
+            self.assertNotIn("tools", calls[0])
+            self.assertIn("字符串", first["command"]["checks"][qwen]["error"])
+            self.assertNotIn("PRIVATE", str(first))
+            self.assertTrue(first["command"]["canRecheck"])
+            result = self.wait(self.action(first, "recheck"))
+        self.assertEqual(len(calls), 2)
+        for body in calls:
+            self.assertEqual(body["reasoning"], {"enabled": False})
+            self.assertTrue(body["provider"]["require_parameters"])
+            self.assertEqual(body["max_tokens"], 4096)
+        self.assertNotIn("response_format", calls[1])
+        self.assertEqual(calls[1]["tool_choice"]["function"]["name"], "report_constitution_check")
+        self.assertEqual(calls[1]["tools"][0]["function"]["parameters"]["required"], ["conflict"])
+        self.assertEqual(result["command"]["checks"][qwen], {"conflict": "仍有冲突"})
+        self.assertEqual(result["command"]["phase"], "conflict")
+        self.assertNotIn("commandException", result["task"])
+        self.sandbox.check.assert_not_called()
+
     def test_all_plans_vetoed_or_missing_do_not_grant_permission(self):
         self.client.judge.return_value = "no"
         for failed in (False, True):

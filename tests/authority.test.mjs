@@ -50,6 +50,12 @@ test("failed constitution checks can be retried separately on capable services",
   assert.match(confirmation,/confirmRecheck/);
   assert.doesNotMatch(confirmation,/passed|opposed|confirmException|agentStart/);
   assert.doesNotMatch(controls.report({...run,state:"running"}),/commandRecheck/);
+  const reviewed=controls.report({...run,state:"running",userDecision:null,task:{...run.task,commandException:true},
+    command:{...run.command,phase:"proposing",canRecheck:false}});
+  assert.match(reviewed,/你已确认本次例外/);
+  assert.match(reviewed,/不影响当前进度/);
+  assert.match(reviewed,/&lt;format>/);
+  assert.doesNotMatch(reviewed,/仍需核对|commandRecheck/);
 });
 
 test("commands show a separate exception gate and display the actual plan before execution",()=>{

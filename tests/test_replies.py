@@ -24,6 +24,40 @@ def reply(content, finish="stop", **message):
 
 
 class ParsingTest(unittest.TestCase):
+    def test_reports_are_strict_data_only_and_only_on_confirmed_retry(self):
+        valid = {"type": "function", "function": {"name": "report_constitution_check",
+                                                  "arguments": '{"conflict":""}'}}
+        data = reply(None, "tool_calls", tool_calls=[valid])
+        self.assertEqual(parse_reply(data, check=True, report=True), {"conflict": ""})
+        for flags in ({}, {"ballot": True}, {"check": True}, {"report": True}):
+            with self.assertRaises(ReplyError):
+                parse_reply(data, **flags)
+        invalid = [reply(None, "tool_calls", tool_calls=tools) for tools in (
+            [], [valid, valid], [{"type": "function", "function": dict(valid["function"], name="write")}],
+            [dict(valid, function=dict(valid["function"], arguments='{"conflict":"x","conflict":""}'))],
+            [dict(valid, function=dict(valid["function"], arguments='[{"conflict":""}]'))])]
+        invalid += [reply("PRIVATE", "tool_calls", tool_calls=[valid]),
+                    reply(None, "tool_calls", refusal="PRIVATE", tool_calls=[valid]),
+                    reply(None, "length", tool_calls=[valid]), reply(None, "content_filter", tool_calls=[valid]),
+                    reply('{"conflict":""}')]
+        for wrapped in invalid:
+            with self.subTest(wrapped=wrapped), self.assertRaises(ReplyError) as err:
+                parse_reply(wrapped, check=True, report=True)
+            self.assertNotIn("PRIVATE", str(err.exception))
+
+    def test_qwen_check_does_not_change_unrelated_chats(self):
+        qwen = "qwen/qwen3.5-flash-02-23"
+        client = OpenRouter(schema_models={qwen, "other/model"})
+        client.retry_checks = True
+        with patch.object(client, "request", return_value=reply('{"conflict":""}')) as calls:
+            client.chat(qwen, "proposal", {"scope": {}})
+            client.chat(qwen, "review", {"stage": "review"})
+            client.chat("other/model", "check", {"stage": "check"})
+        for call in calls.call_args_list:
+            for key in ("reasoning", "tool_choice", "tools"):
+                self.assertNotIn(key, call.args[1])
+        self.assertEqual(calls.call_args.args[1]["response_format"]["type"], "json_schema")
+
     def test_constitution_check_accepts_one_complete_result_only(self):
         for text in ['{"conflict":""}', '[{"conflict":""}]', json.dumps('{"conflict":""}'),
                      '核对结果：```json\n{"conflict":"",}\n```', 'JSON: {"conflict":""}']:

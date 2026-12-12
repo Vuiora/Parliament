@@ -13,12 +13,12 @@ export function views({esc,btn,modelName,weight}) {
     </div>`;
   }
   const failed=command=>Object.keys(command.checks).filter(m=>command.checks[m].error);
-  function conflicts(command) {
+  function conflicts(command, reviewed=false) {
     const concerns=Object.entries(command.checks).filter(([,c])=>c.conflict);
     const errors=failed(command);
     return (concerns.length?`<h3>提示可能冲突 · ${concerns.length} 席</h3>`+concerns.map(([model,c])=>
       `<p><b>${name(model)}</b> · ${esc(c.conflict)}</p>`).join(""):"")+
-      (errors.length?`<h3>核对未完成 · ${errors.length} 席</h3><p>这些席位没有给出有效结论，仍需核对。</p>`+errors.map(m=>
+      (errors.length?`<h3>核对未完成 · ${errors.length} 席</h3><p>${reviewed?"以下是核对时的原始错误记录，不影响当前进度。":"这些席位没有给出有效结论，仍需核对。"}</p>`+errors.map(m=>
         `<p><b>${name(m)}</b> · ${esc(command.checks[m].error)}</p>`).join(""):"");
   }
 
@@ -36,7 +36,7 @@ export function views({esc,btn,modelName,weight}) {
     const pending=state==="finished"&&run.userDecision==="pending";
     const plan=task.approvedPlan;
     const stage=state==="cancelled"?"已停止":state==="failed"?"命令流程中断":phases[command.phase];
-    const issues=conflicts(command);
+    const issues=conflicts(command,task.commandException||command.phase==="dismissed");
     const topics=new Map(jev.topics.map(t=>[t.id,t]));
     const proposals=rows.filter(r=>r.state==="proposed").length;
     const current=command.current&&rows.find(r=>r.planId===command.current);
@@ -46,7 +46,7 @@ export function views({esc,btn,modelName,weight}) {
       ${run.error?`<p class="warning">${esc(run.error)}</p>`:""}
       ${task.demo?"":`<p class="small">提案与讨论 · ${task.maxTokens?esc(task.maxTokens)+" token / 次":"模型默认"}　执行与终选 · ${esc(task.agent.maxTokens)} token / 次</p>`}
       ${command.phase==="unresolved"?`<p>${esc(run.execution.error)}</p>`:""}
-      ${issues?`<details class="command-conflicts" ${pending&&!plan?"open":""}><summary>${task.commandException?"你已确认仅本次例外":"请核对可能的冲突或未完成的检查"}</summary>${issues}</details>`:""}
+      ${issues?`<details class="command-conflicts" ${pending&&!plan?"open":'data-log="checks"'}><summary>${task.commandException?"宪法核对记录 · 你已确认本次例外":command.phase==="dismissed"?"宪法核对记录 · 命令已停止":"请核对可能的冲突或未完成的检查"}</summary>${issues}</details>`:""}
       ${current?`<div class="command-plan"><b>${plan?"获选提案":"审议提案"} ${esc(current.planId)} · ${esc(current.title)}</b>
         <small>${name(current.model)} · 权重 ${(weight(current.model).units/100).toFixed(2)}</small>
         <p class="verbatim">${esc(current.content)}</p></div>`:""}
