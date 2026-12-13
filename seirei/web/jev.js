@@ -4,6 +4,23 @@ const roles={review:"提案意见",veto:"否决理由",counter:"支持方反驳"
 const decision={yes:"通过",no:"否决",disputed:"意见分歧",absent:"无有效票"};
 const title=id=>id==="motion"?"原议题":id.startsWith("C")?"提案 "+id:"方案 "+id;
 const mode=cfg=>cfg.mode==="native"?"原生 Jev 1.14":"各席独立判断";
+const required=(n,cfg)=>Math.max(cfg.minSeats,Math.ceil(n*cfg.percent/100));
+
+export function minorityHint(n,cfg) {
+  if (!Number.isInteger(cfg.minSeats)||!Number.isInteger(cfg.percent)||cfg.minSeats<2||cfg.minSeats>500||
+      cfg.percent<1||cfg.percent>49) return "请填写有效的联署人数和比例。";
+  if (!n) return "确定本轮议员名单后计算联署门槛。";
+  const seats=required(n,cfg);
+  return `全院 ${n} 席，同一方向需 ${seats} 席联署。`+
+    (2*seats>=n?"当前门槛达到或超过半数，无法组成少数派。":"");
+}
+
+export function minorityRequests(n,cfg) {
+  if (!cfg) return 0;
+  const max=Math.floor((n-1)/2), need=required(n,cfg);
+  // One nomination, signature, finding and ballot per dissenter, one draft per group.
+  return max<need?0:n*(4*max+Math.floor(max/need));
+}
 
 export function selection(cfg,models) {
   return {...cfg,goals:Object.fromEntries(models.filter(m=>cfg.goals?.[m]?.trim()).map(m=>[m,cfg.goals[m].trim()]))};
@@ -18,7 +35,17 @@ export function requests(seats,cfg,plan,direct=false) {
 
 export function views({esc,btn,modelName,parties,weight}) {
   const name=m=>esc(modelName(m));
-  function editor(cfg,models,groups,{direct=false,advice=false}={}) {
+  function researchSettings(cfg,n) {
+    return `<div class="minority-settings">
+      <label><input id="minorityEnabled" type="checkbox" ${cfg?"checked":""}>少数派独立研究</label>
+      <small>每案终投后，若否决票少于通过票，反对者可联署一个替代方向。达标后仅由联署者研究和表决，结果独立展示。额外调用按实际用量计费。</small>
+      ${cfg?`<div class="jev-controls">
+        <label>最低联署人数<input type="number" data-minority="minSeats" required min="2" max="500" step="1" value="${esc(cfg.minSeats)}"></label>
+        <label>占全院至少 (%)<input type="number" data-minority="percent" required min="1" max="49" step="1" value="${esc(cfg.percent)}"></label>
+      </div><b id="minorityHint" aria-live="polite">${minorityHint(n,cfg)}</b>`:""}
+    </div>`;
+  }
+  function editor(cfg,models,groups,{direct=false,advice=false,minority=false}={}) {
     return `<article class="jev-settings">
       <div class="line tools"><h2>Jev 决策</h2><span class="label">通过 / 否决</span></div>
       <label>表决方式<select data-jev="mode" aria-label="表决方式">
@@ -28,6 +55,7 @@ export function views({esc,btn,modelName,parties,weight}) {
       <div class="jev-controls">${[["forkEvery","每几次决定分支",1,100],["vetoPercent","否决阈值 P (%)",0,100],["maxBattles","每题最多辩论",1,10]].map(([key,label,min,max])=>
         `<label>${label}<input type="number" required data-jev="${key}" min="${min}" max="${max}" step="1" value="${esc(cfg[key])}"></label>`).join("")}</div>
       <p class="small">${direct?"用户任务免投票。":""}否决票数 ÷ 有效票数严格超过 P 时，${advice?"咨询暂停，等你决定。":"停止当前方案，继续审议其他候选。"}未超过时先广播否决理由，有依据的反驳按否决者权重依次辩论，每场后全院复投。每席单独保存本题的对话分支。</p>
+      ${minority?researchSettings(cfg.minority,models.length):""}
       ${models.length?`<details><summary>各席决策目标 · 默认沿用派系（${models.length} 席）</summary>
       <div class="jev-goals">${models.map(m=>`<label>${name(m)} · ${esc(parties[groups[m]])}<input data-goal="${esc(m)}" maxlength="240" value="${esc(cfg.goals?.[m])}" placeholder="选填，例：优先验证测试能否覆盖边界"></label>`).join("")}</div></details>`:""}
     </article>`;
@@ -37,9 +65,11 @@ export function views({esc,btn,modelName,parties,weight}) {
     const n=models.length;
     if (advice) plan=null;
     const ranking=priority&&plan;
-    const commandMax=n*((check?2:1)+n+requests(n,cfg))+(ranking?2*n+requests(n,cfg,plan,true):0);
+    const extra=minorityRequests(n,cfg.minority);
+    const commandMax=n*((check?2:1)+n+requests(n,cfg))+(ranking?2*n+requests(n,cfg,plan,true):0)+extra;
     return `<p><b>${mode(cfg)}</b> · 每 ${cfg.forkEvery} 次决定分支，否决率超过 ${cfg.vetoPercent}% ${advice?"由你决定":"仅淘汰本案，议会继续审议其余候选"}。每题最多 ${cfg.maxBattles} 场辩论，全院共享发言，按最后一轮计票。</p>
       ${cfg.mode==="native"?"<p>每席的材料、目标和对话会经 OpenRouter 发送给 TypeSafe Jev 判断，按席计费。各席原模型负责发言与执行。</p>":""}
+      ${command&&cfg.minority?`<p><b>少数派独立研究</b> · ${minorityHint(n,cfg.minority)}仅组内表决，不进入排名或执行。下方总数包含最多 ${extra} 次研究请求，提案估价未包含这笔费用。</p>`:""}
       ${ranking?`<p>${command?"提案和代码终选分别":"代码终选"}对全部通过方案排序。各席原模型独立给出完整排名，每轮最多 ${n} 次请求。超过全院半数有效才按票权计分，同分先比较首选票权，仍并列第一由你裁决。</p>`:""}
       ${command?`<p class="warning">${n} 席各提一案。${check?"另有每席一次冲突核对，发现问题会暂停。":""}每案全体发言、投票，必要时辩论复投。${ranking?"含执行、终选和两轮排名，":""}最多 ${commandMax} 次请求，不含限流重试${ranking?"和手动补征":"和后续执行"}。</p>`:`<p class="warning">${direct?"首步执行":"首轮判断"} ${models.length} 次。含发言、复投${plan?"、执行与逐案终选":""}${ranking?"、排名":""}，最多 ${requests(n,cfg,plan,direct)+(ranking?n:0)} 次请求，不含限流重试和手动补征。请留意多轮费用。</p>`}`;
   }

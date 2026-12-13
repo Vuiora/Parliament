@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from .demo import MOTION, OPTIONS, SEATS
 from .engine import describe, field
 from .jev import DEFAULTS
+from .minority import DEFAULTS as MINORITY_DEFAULTS
 from .project import available
 
 
@@ -18,6 +19,11 @@ STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascri
           "/authority.js": ("authority.js", "text/javascript"),
           "/command.js": ("command.js", "text/javascript"),
           "/priority.js": ("priority.js", "text/javascript"),
+          "/steps.js": ("steps.js", "text/javascript"),
+          "/explorer.js": ("explorer.js", "text/javascript"),
+          "/session.js": ("session.js", "text/javascript"),
+          "/replay.js": ("replay.js", "text/javascript"),
+          "/explorer.css": ("explorer.css", "text/css"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 
 
@@ -63,6 +69,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "files": files, "image": app.sandbox.image,
                                         "agent": True, "councilAgent": True, "autoCreate": True, "folders": folders,
                                         "folderAccess": True, "weightedOnly": True, "jev": DEFAULTS,
+                                        "minorityResearch": MINORITY_DEFAULTS, "multiStep": True,
+                                        "splitIdentities": True, "stepEvidence": True, "allProposalReview": True,
+                                        "stepTokenRecovery": True, "sessionExplorer": True,
                                         "assignedWeights": True, "constitution": app.constitution.read(), "commandMode": True,
                                         "customOutputLimit": True, "priorityRanking": True,
                                         "timeout": app.sandbox.timeout, "key": bool(app.key),
@@ -77,6 +86,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, app.constitution.read())
             if path == "/api/models":
                 return self.reply(200, {"models": app.models()})
+            if path == "/api/step-models":
+                return self.reply(200, app.step_directory())
             if path == "/api/runs":
                 return self.reply(200, app.history())
             if path.startswith("/api/runs/"):
@@ -95,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, app.save_constitution(data))
             if path == "/api/advice":
                 return self.reply(200, app.advice_action(data))
+            if path == "/api/step-resolution":
+                return self.reply(200, app.resolve_steps(data))
             if path == "/api/key":
                 key = field(data.get("key"), 512, "API 密钥", optional=True)
                 if key and (not key.isascii() or not key.isprintable() or " " in key):

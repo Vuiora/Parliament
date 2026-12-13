@@ -2,6 +2,14 @@
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;",'"':"&quot;", "'":"&#39;"}[c]));
 const paths = {
+  orbit:"M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20 M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12 M12 11v2",
+  fork:"M6 8v8m2 1c0-6 10-1 10-9 M6 3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5M6 16a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5M18 3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5",
+  globe:"M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20M2 12h20M12 2q-9 10 0 20 9-10 0-20",
+  seats:"M3 21v-2q0-5 6-5t6 5v2M9 3a4 4 0 1 0 0 8 4 4 0 1 0 0-8M16 4q6 3 0 7m1 4q4 0 4 5v1",
+  down:"M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
+  split:"M4 4h6v6H4zM14 14h6v6h-6zM7 10v5q0 2 2 2h5M14 7h6m-3-3 3 3-3 3",
+  ticket:"M12 2 3 7v10l9 5 9-5V7zM8 10h8m-4 0v6",
+  bolt:"M13 2 4 14h7l-1 8 10-13h-8z",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   plus: "M12 5v14M5 12h14",
   history: "M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2",
@@ -48,7 +56,8 @@ const brand = (id, i=0) => {
 let config, draft, current, focused, timer, toastTimer, page, selectedTab="diff", dockerError="检查中", catalog=[];
 let council, motion, proposalDraft, decisionDraft, submitting=false;
 let agent, agentUI, agentDraft, jev, jevUI;
-let authority, authorityUI, commandUI, commandDraft, priorityUI;
+let authority, authorityUI, commandUI, commandDraft, priorityUI, stepUI;
+let explorer;
 const directAgent=d=>authority?.route(d)==="direct";
 const advisory=d=>authority?.route(d)==="advice";
 const charterNote=()=>authorityUI?.snapshot(config.constitution.text,true)||"";
@@ -114,17 +123,20 @@ function modal(label, content) {
   if (!dialog.open) dialog.showModal();
 }
 function navigation() {
+  if (page==="explorer") return explorer.navigation();
   const recent = config.history.slice(0,6);
   $("#sidebar").innerHTML = `<div class="wordmark"><img src="/logo.svg" alt="">Parliament</div>
     <button class="project" data-act="settings" title="${esc(config.root)}">${icon("folder",19)}<span>${esc(config.project)}</span>${icon("chevron",15)}</button>
-    <nav>${btn("new",icon("grid")+"新建评测",page==="new"?"active":"")}
+    <nav>${explorer?btn("explore",icon("orbit")+"会话总览"):""}
+    ${explorer?btn("solve",icon("split")+"多步求解"):""}
+    ${btn("new",icon("grid")+"新建评测",page==="new"?"active":"")}
     ${btn("council",icon("vote")+"模型议会",page==="council"||["decision","proposals"].includes(current?.task.kind)?"active":"")}
     ${btn("history",icon("history")+"任务记录",page==="history"?"active":"")}</nav>
     <div class="recents"><div class="overline">最近评测</div>
     ${recent.map(r=>btn("open",`<i class="dot ${r.state}"></i><span>${esc(r.prompt)}</span>`,current?.id===r.id?"active":"",`data-id="${r.id}"`)).join("")||'<p class="muted small">完成评测后，记录会显示在这里</p>'}</div>
     <footer>${btn("help",icon("book")+"使用指南")}${btn("settings",icon("settings")+"工作台设置")}</footer>`;
   $("#top").innerHTML = `${btn("menu",icon("menu"),"icon mobile",'aria-label="打开菜单"')}<span class="mobile mini"><img src="/logo.svg" alt="">Parliament</span><span class="crumb">工作台 ${icon("chevron",14)}</span>
-    <b>${current?.task.kind==="proposals"?"模型提案":current?.task.commandMode?"命令模式":current?.task.directExecution?"执行结果":current?.task.presidentMode?"总统咨询":current?.task.kind==="decision"?"表决结果":({new:"新建评测",council:"模型议会",history:"评测记录",run:"评测结果"})[page]}</b>
+    <b>${current?.task.kind==="steps"?"多步求解":current?.task.kind==="proposals"?"模型提案":current?.task.commandMode?"命令模式":current?.task.directExecution?"执行结果":current?.task.presidentMode?"总统咨询":current?.task.kind==="decision"?"表决结果":({new:"新建评测",council:"模型议会",history:"评测记录",run:"评测结果"})[page]}</b>
     <div class="grow"></div>
     ${btn("settings",`<i class="dot ${dockerError?"idle":"ready"}"></i>${!dockerError?"沙箱就绪":dockerError==="检查中"?"检查中":"沙箱未就绪"}`,"connection")}
     ${btn("settings",icon("key",16)+(config.key?"OpenRouter 已配置":"配置 API 密钥"),"outline compact")}`;
@@ -142,9 +154,13 @@ function initDraft(demo) {
 function changePage(next) {
   clearTimeout(timer);
   page=next;
+  document.body.classList.toggle("exploring",page==="explorer");
+  document.documentElement.lang=page==="explorer"?explorer.lang():"zh-CN";
+  document.title=page==="explorer"&&explorer.lang()==="en"?"Parliament · Session explorer":"Parliament · 本地多模型议会";
   if (next!=="run") current=null;
   const hash=next==="run"?"#run/"+current.id:next==="council"?(motion.kind==="proposals"?"#proposals":motion.commandMode?"#command":motion.agent?"#agent":"#council"):next==="history"?"#history":"";
-  history.replaceState(null,"",location.pathname+hash);
+  const destination=next==="explorer"?explorer.hash():next==="new"&&explorer?"#code":hash;
+  history.replaceState(null,"",location.pathname+destination);
   document.body.classList.remove("menu-open");
   navigation();
   window.scrollTo(0,0);
@@ -636,6 +652,7 @@ function motionEditor() {
   const top=`<div class="titlebar"><div><h1>模型议会</h1><p>${intro}</p></div>
     <div class="line tools">${btn("new",icon("code",16)+"代码评测","outline compact")}${propose?btn("parties","派系设置","outline compact"):""}${config.demo&&!source&&!charter?sample:""}</div></div>
     <div class="switcher meeting-tabs">${btn("direct",authority?"用户需求":"独立议题",!source&&!propose&&!motion.agent?"on":"")}${btn("propose","模型提案",propose?"on":"")}
+      ${stepUI?btn("steps","多步求解",""):""}
       ${commandUI?btn("command","命令模式",command?"on":""):""}
       ${btn("agent","文件夹 Agent",motion.agent&&!source&&!command?"on":"")}
       ${source?`<span class="on">${statement?"内容表决":"代码采纳"}</span>`:""}</div>
@@ -650,7 +667,7 @@ function motionEditor() {
       <small id="revisionSize">${revisionSize()}</small></div>`:""}${content}
       ${statement&&!motion.demo&&config.councilAgent?`<label class="paid-only agent-attach"><input type="checkbox" id="agentAttach" ${motion.agent?"checked":""}>为本次表决附加文件夹 Agent 任务</label>`:""}
       ${propose?"":partyPreview(models)}</article>
-      ${motion.jev?jevUI.editor(motion.jev,models,memberships(models),{direct,advice}):""}
+      ${motion.jev?jevUI.editor(motion.jev,models,memberships(models),{direct,advice,minority:command&&config.minorityResearch}):""}
       ${motion.agent?agentUI.editor(motion.agent,config):""}</section><section>${modelPanel(motion)}
       ${motion.agent?`<p class="small">${command?config.priorityRanking?"征集、表决和排序后，各席在独立副本中实现最高分提案。测试合格的方案逐案表决，再次排序选出预览。":"提案阶段只发送任务和授权范围。下令执行后，议员以获选提案为依据分别实现和测试，再由全院终选。":direct?"各席直接在独立副本中执行并测试，合格方案逐份表决。":advice?"咨询阶段不发送文件正文。等你决定继续后，议员才会执行。":"同一批议员负责表决、执行和终选。"}写入前由你确认。</p>`:""}
       <div class="launch">${btn("start",command?icon("prompt")+(config.priorityRanking?"发出命令并授权沙箱执行":"发出命令并征集提案"):propose?icon("prompt")+"生成提案":direct?icon("folder")+"执行任务":advice?icon("vote")+"征求议会意见":icon("vote")+"发起表决","primary wide",(motion.allModels||isTop(motion))&&!models.length?"disabled":"")}
@@ -715,10 +732,11 @@ function replyBanner(run) {
   // Resolved check errors stay in the command record, separate from live ballot failures.
   const checks=run.task.commandException||run.command?.phase==="dismissed"?[]:
     Object.entries(run.command?.checks||{}).map(([model,check])=>({model,...check}));
-  const proposalStages=[checks,run.rows,run.command?.seats,run.command?.ranking?.rows,run.jev?.errors?.filter(e=>/^C\d+$/.test(e.topic))];
+  const studyErrors=run.command?.minority?.studies.flatMap(s=>s.errors);
+  const proposalStages=[checks,run.rows,run.command?.seats,run.command?.ranking?.rows,studyErrors,run.jev?.errors?.filter(e=>/^C\d+$/.test(e.topic))];
   const truncated=run.command&&proposalStages.some(rows=>rows?.some(r=>r.replyIssue==="length"));
   const stages=[
-    ["宪法核对",checks],["提案表决",run.command?.seats],["议会发言",run.jev?.errors],
+    ["宪法核对",checks],["提案表决",run.command?.seats],["议会发言",run.jev?.errors],["少数派研究",studyErrors],
     [run.task.commandMode?"命令提案":run.task.presidentMode?"总统咨询":run.execution?"授权表决":run.task.kind==="decision"?"议题表决":run.task.kind==="proposals"?"提案":"代码生成",run.rows],
     ["提案排名",run.command?.ranking?.rows],["执行",run.execution?.members],["终选",run.execution?.final?.rows],
     ["终选排名",run.execution?.final?.ranking?.rows],["互评",run.ballots]
@@ -1034,10 +1052,25 @@ async function nextProposal() {
 function historyPage() {
   changePage("history");
   $("#app").innerHTML=`<div class="titlebar"><div><h1>任务记录</h1><p>本次服务运行期间最多保留 20 条记录、2,000 个模型席位。</p></div>${btn("new",icon("plus")+"新建评测","primary")}</div>
-  <article class="history">${config.history.map(r=>btn("open",`<div><strong>${esc(r.prompt)}</strong><small>${r.commandMode?"命令模式":r.presidentMode?"总统咨询":r.directExecution?"直接执行":r.agentState?"文件夹 Agent":r.kind==="proposals"?"提案":r.kind==="decision"?"表决":"评测"} · ${new Date(r.time).toLocaleString("zh-CN")} · ${r.count} 个模型 · ${r.demo?"离线示例":r.allModels?"全量模式":r.topK?topLabel(r):"OpenRouter"}</small></div>${r.userDecision==="pending"?'<span class="label">待你决定</span>':r.agentState&&r.state==="finished"?`<span class="label">${esc(agent.labels[r.agentState])}</span>`:status(r.state)}${icon("chevron")}`,"",`data-id="${r.id}"`)).join("")||'<p>还没有任务记录。</p>'}</article>`;
+  <article class="history">${config.history.map(r=>btn("open",`<div><strong>${esc(r.prompt)}</strong><small>${r.commandMode?"命令模式":r.presidentMode?"总统咨询":r.directExecution?"直接执行":r.agentState?"文件夹 Agent":r.kind==="steps"?"多步求解":r.kind==="proposals"?"提案":r.kind==="decision"?"表决":"评测"} · ${new Date(r.time).toLocaleString("zh-CN")} · ${r.count} 个模型 · ${r.demo?"离线示例":r.allModels?"全量模式":r.topK?topLabel(r):"OpenRouter"}</small></div>${r.userDecision==="pending"?'<span class="label">待你决定</span>':r.agentState&&r.state==="finished"?`<span class="label">${esc(agent.labels[r.agentState])}</span>`:status(r.state)}${icon("chevron")}`,"",`data-id="${r.id}"`)).join("")||'<p>还没有任务记录。</p>'}</article>`;
+}
+async function stepEditor(prior) {
+  const directory=await api("step-models");
+  modal("多步求解",stepUI.editor(directory,prior));
+  stepUI.bind($);
+  $("#stepChoices").onchange=()=>{
+    const n=document.querySelectorAll("#stepChoices input:checked").length;
+    $("#stepSeats").textContent="议员 · 已选 "+n+" 席";
+  };
+  $("#stepChoices").onchange();
 }
 function showResults() {
   const {state,task,rows,ballots,recommended,deployed}=current;
+  if (task.kind==="steps") {
+    const open=new Set(Array.from(document.querySelectorAll(".step-round[open]"),e=>e.dataset.round));
+    $("#app").innerHTML=stepUI.results(current,open,!!explorer&&!activeState(state));
+    return;
+  }
   if (task.kind==="proposals") {showProposals();return;}
   if (task.kind==="decision") {showDecision();return;}
   const active=activeState(state);
@@ -1328,6 +1361,19 @@ document.addEventListener("input",e=>{
     redraw();
     return;
   }
+  if (id==="minorityEnabled") {
+    if (e.target.checked) motion.jev.minority={...config.minorityResearch};
+    else delete motion.jev.minority;
+    resetEstimate(motion);
+    redraw();
+    return;
+  }
+  if (dataset.minority) {
+    motion.jev.minority[dataset.minority]=e.target.valueAsNumber;
+    resetEstimate(motion);
+    $("#minorityHint").textContent=jev.minorityHint(activeModels(motion).length,motion.jev.minority);
+    return;
+  }
   if (dataset.jev) {
     motion.jev[dataset.jev]=e.target.type==="number"?e.target.valueAsNumber:value;
     resetEstimate(motion);
@@ -1429,8 +1475,42 @@ document.addEventListener("click",async e=>{
   try {
     switch(act) {
       case "menu": break;
+      case "explore":explorer.open();break;
+      case "inspectRun":explorer.open(current);break;
+      case "explorer":explorer.action(el);break;
+      case "solve":meeting();await stepEditor();break;
+      case "debate":meeting();break;
       case "new": editor();break;
       case "council":motionEditor();break;
+      case "steps":await stepEditor();break;
+      case "stepAgain":await stepEditor(current.task);break;
+      case "stepResolve":{
+        const runId=current.id;
+        const resolved=await api("step-resolution",{id:runId,source:id,confirm:true});
+        if(page==="run"&&current.id===runId) {current=resolved;showResults();}
+        break;
+      }
+      case "stepHigh":
+      case "stepLow":
+      case "stepClear":{
+        const options=document.querySelectorAll("#stepChoices input");
+        options.forEach((el,i)=>{el.checked=act==="stepHigh"?i<5:act==="stepLow"&&i>=options.length-30;});
+        $("#stepChoices").onchange();
+        break;
+      }
+      case "stepRun":{
+        const models=Array.from(document.querySelectorAll("#stepChoices input:checked"),e=>e.value);
+        const prompt=$("#stepPrompt").value.trim();
+        if (!prompt||models.length<2||models.length>100) throw Error("请填写问题并选择 2 至 100 名议员");
+        if (!config.key) throw Error("请在工作台设置中配置 OpenRouter 密钥");
+        if (!dialog.querySelectorAll("input[type=number]").length || dialog.querySelector("input:invalid"))
+          throw Error("请检查步数、预算、输出上限和否决率");
+        await start({kind:"steps",prompt,models,planner:id,confirm:true,agentGroups:memberships(models),
+          ...stepUI.settings($,Number($("#stepCount").value)),
+          k:Number($("#stepCount").value),budget:$("#stepBudget").value,maxTokens:Number($("#stepTokens").value),
+          vetoPercent:Number($("#stepVeto").value),constitutionRevision:config.constitution.revision});
+        break;
+      }
       case "agent":agentMeeting();break;
       case "command":agentMeeting(null,true);break;
       case "agentSample":await start({kind:"decision",demo:true,agent:{},commandMode:motion.commandMode,presidentMode:advisory(motion),jev:motion.jev&&jev.selection(motion.jev,[])});break;
@@ -1663,7 +1743,7 @@ document.addEventListener("click",async e=>{
         redraw();break;
       case "start":
         validateLimit();
-        if (form().jev&&[...document.querySelectorAll("[data-jev]")].some(input=>!input.reportValidity())) break;
+        if (form().jev&&[...document.querySelectorAll("[data-jev],[data-minority]")].some(input=>!input.reportValidity())) break;
         if (page==="council"&&motion.kind==="proposals"&&!$("#sponsors").reportValidity()) break;
         if (!activeModels(form()).length) throw Error("请至少选择一个模型");
         if (form().demo) {await start();break;}
@@ -1724,6 +1804,15 @@ async function route() {
     config.pricing&&location.hash.endsWith("/price")?"price":null;
   const target=mode?location.hash.slice(0,-mode.length-1):location.hash;
   if (requested) follow(await api("runs/"+requested.id));
+  else if (explorer&&/^#explorer(\/|$)/.test(target)) {
+    const [,lang,id]=target.split("/");
+    const run=config.history.find(r=>r.id===id&&r.kind==="steps"&&!activeState(r.state));
+    const saved=run?await api("runs/"+run.id):null;
+    if (saved&&!saved.steps?.chambers?.[0]?.rounds?.length) follow(saved);
+    else if (id&&!saved) historyPage();
+    else explorer.open(saved,lang);
+  }
+  else if (stepUI&&target==="#steps") {meeting();await stepEditor();}
   else if (location.hash==="#history") historyPage();
   else if (commandUI&&target==="#command") agentMeeting(mode,true);
   else if (config.agent&&target==="#agent") agentMeeting(mode);
@@ -1734,12 +1823,23 @@ async function route() {
     selectTop(draft,mode);
     editor();
   }
+  else if (target==="#code") editor();
   else if (active) follow(await api("runs/"+active.id));
+  else if (explorer&&!location.hash&&!config.history.length) explorer.open();
   else editor();
 }
 async function boot() {
   config=await api("config");
+  if (config.sessionExplorer) {
+    const sheet=document.createElement("link");
+    sheet.rel="stylesheet";
+    sheet.href="/explorer.css";
+    document.head.append(sheet);
+    explorer=(await import("/explorer.js")).createExplorer({$,esc,btn,icon,changePage});
+  }
   if (config.council) council=await import("/council.js");
+  if (config.multiStep) stepUI=(await import("/steps.js")).views({esc,btn,status,stopButton,modelName,
+    splitIdentities:config.splitIdentities,stepEvidence:config.stepEvidence,stepTokenRecovery:config.stepTokenRecovery});
   if (config.constitution) {
     authority=await import("/authority.js");
     authorityUI=authority.views({esc,btn,icon});

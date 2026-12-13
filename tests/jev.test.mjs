@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {selection,requests,views} from "../seirei/web/jev.js";
+import {selection,requests,views,minorityHint,minorityRequests} from "../seirei/web/jev.js";
 import {views as agentUI,blank} from "../seirei/web/agent.js";
 
 const cfg={mode:"member",forkEvery:5,maxBattles:5,vetoPercent:50};
@@ -8,6 +8,28 @@ const esc=v=>String(v??"").replaceAll("<","&lt;").replaceAll(">","&gt;");
 const helpers={esc,btn:(act,label)=>`[${act}]${label}`,modelName:m=>m,parties:{build:"工程实现派"},
   icon:()=>"",weight:()=>({units:120})};
 const ui=views(helpers);
+
+test("minority research is opt-in and quotes every eligible group across the entire chamber",()=>{
+  const minority={minSeats:2,percent:20}, options={...cfg,minority};
+  const models=Array.from({length:20},(_,i)=>"m"+i);
+  assert.doesNotMatch(ui.editor(cfg,models,{}),/minorityEnabled/);
+  assert.match(ui.editor(cfg,models,{},{minority}),/minorityEnabled/);
+  assert.doesNotMatch(ui.editor(cfg,models,{},{minority}),/data-minority/);
+  const form=ui.editor(options,models,{},{minority});
+  assert.match(form,/data-minority="minSeats"/);
+  assert.match(form,/data-minority="percent"/);
+  assert.match(form,/全院 20 席，同一方向需 4 席/);
+  assert.match(minorityHint(4,minority),/无法组成少数派/);
+  assert.match(minorityHint(11,minority),/需 3 席/);
+  assert.match(minorityHint(0,minority),/确定本轮/);
+  assert.deepEqual(selection(options,models).minority,minority);
+  assert.equal(minorityRequests(4,minority),0);
+  assert.equal(minorityRequests(20,minority),20*(9*4+2));
+  const html=ui.confirm(options,models,null,{command:true});
+  assert.match(html,/最多 760 次研究请求/);
+  assert.match(html,new RegExp("最多 "+(20*(1+20+requests(20,cfg))+760)+" 次请求"));
+  assert.doesNotMatch(ui.confirm(cfg,models,null,{command:true}),/研究请求/);
+});
 
 test("settings keep only the confirmed seats' goals and describe billing",()=>{
   const options={...cfg,goals:{a:"  验证可行性 ",b:"   ",c:"removed"}};

@@ -1,16 +1,30 @@
-# Parliament（议会）
+<p align="center">
+  <img src="seirei/web/logo.svg" width="64" alt="">
+</p>
 
-**一个在本地运行的多模型议会。** 通过 OpenRouter 让多个模型独立提出方案，用同一组测试验证改动，再由议会投票。你可以查看每一票的理由、每份代码差异，并决定是否写入项目。
+<h1 align="center">Parliament</h1>
 
-[快速开始](#快速开始) · [工作台示例](#工作台示例) · [议会规则](#议会规则) · [使用指南](docs/guide.md) · [Apache-2.0](LICENSE)
+<p align="center">
+  A local workbench for asking multiple models to solve a problem, challenge each other’s proposals, and test the result.
+</p>
 
-![Parliament 总统模式下的圆形议席图，90 个模拟议席中 57 席通过、33 席否决，右侧显示选中议员的否决理由](docs/screenshots/circular-vote.png)
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#inside-a-session">Session explorer</a> ·
+  <a href="#working-with-code">Code tasks</a> ·
+  <a href="LICENSE">Apache 2.0</a>
+</p>
 
-每个圆点代表一位议员。绿色表示通过，红色表示否决。图中 57 席投了通过票，占有效票的 63.3%。按议员权重计算后，圆心显示的同意率为 **63.87%**。点击议席可以查看该议员的派系、权重和发言。
+![Parliament showing 30 seats and 21 proposals in the final step of a recorded session. The selected proposal passed verification with seven yes votes and fifteen no votes.](docs/screenshots/chamber-en.png)
 
-## 快速开始
+**What happens when a vote and a test disagree?** In the session above, all 22 valid ballots rejected GPT-OSS-20B’s proposal. It still passed the local arithmetic check. GPT-OSS-120B’s proposal passed the same check and Parliament selected it, with 7 votes in favor and 15 against.
 
-需要 Python 3.12 或更高版本。后端只用 Python 标准库，前端无需构建。建议使用 Git 2.41 或更高版本克隆此 SHA-256 仓库。
+Parliament uses OpenRouter to collect independent proposals and run debates. You can give a step an objective check, such as a calculation or a test command. Parliament then checks every valid proposal, including withdrawn and unanimously rejected ones. Only proposals that pass that check can win the step.
+
+## Quick start
+
+Use **Python 3.12+** and a version of Git that supports SHA-256 repositories. Git 2.41+ is recommended. The server uses the Python standard library and the browser loads JavaScript directly.
 
 ```sh
 git clone https://github.com/Vuiora/Parliament.git
@@ -18,112 +32,101 @@ cd Parliament
 python -m parliament
 ```
 
-打开 [本地工作台](http://127.0.0.1:8765)。如果系统的 Python 命令是 `python3`，请在下列命令中也使用 `python3`。从 Congress 升级时，原启动命令 `python -m congress` 和已有示例副本仍然可用。
+Open the [English session explorer](http://127.0.0.1:8765/#explorer/en). The recorded run works without an API key or Docker. Select a proposal, then click a numbered seat to see that member’s vote and weight. **Export** downloads a JSON summary that omits prompts, answers, messages and raw request logs.
 
-**先试一次离线表决。** 在[模型议会](http://127.0.0.1:8765/#council)的「用户需求」中开启「总统模式」，点「90 席示例」。首轮 57 票通过、33 票否决。展开辩论记录，看每场复投如何改变结果。再把否决阈值 P 调为 30%，重新运行示例，观察为什么首轮就会暂停。示例使用模拟票，无需 API 密钥或 Docker。
+The explorer supports English and Chinese. Setup forms, detailed reports and the [operator guide](docs/guide.md) are in Chinese.
 
-**再试一次代码评测。** 启动 Docker 的 Linux 容器引擎，在另一个终端拉取默认镜像。
+| To try | Open after starting the server | Requirements |
+| --- | --- | --- |
+| Inspect the recorded math session | [Session explorer](http://127.0.0.1:8765/#explorer/en) | Python |
+| See a simulated debate | [Model council](http://127.0.0.1:8765/#council) → 总统模式 → 90 席示例 | Python |
+| Compare three fixes for a Python function | [Code evaluation](http://127.0.0.1:8765/#code) → 离线示例 → 开始评测 | Docker with the image below |
+| Solve a new problem | [Multi-step solve](http://127.0.0.1:8765/#steps) | OpenRouter key and a spending limit |
+
+For a live run, enter your own OpenRouter key under **API settings** or set `OPENROUTER_API_KEY` before launch. Choose **New run**, enter the problem, set the number of steps and the budget in USD, then select 2–100 members. Review the settings before clicking **确认预算并开始**. After the run ends, choose **会话总览** in its report to explore your own results.
+
+## Inside a session
+
+### Who sees what
+
+The highest-ranked eligible model produces a plan and sits out the vote. At each step, members receive the current subproblem and the selected conclusions it depends on. They work independently before seeing each other’s proposals. Each speaker’s broadcast uses a separate `assistant` message with a unique speaker `name` and model identity. The next step starts with fresh messages.
+
+Every member votes yes or no on each proposal and names a first choice if they support any. The seat map shows the **unweighted** share of valid yes votes. Green means yes, red means no and gray means a missing ballot. The shield marks the selected proposal. An unknown check means the system could not establish a result or no check was configured.
+
+### Following a dissenting proposal
+
+![Branch history showing the main chamber, nine forks, their leaders, and the step where each fork began.](docs/screenshots/branches-en.png)
+
+If the author of a losing proposal still backs it and another member explicitly joins, they can continue the remaining steps in a separate chamber. If a broadcast changes the author’s mind, Parliament preserves the earlier position for a possible fork. The revised position stays in the original chamber. Each seat gets one vote per chamber.
+
+Choose a row in **Branches** to inspect the fork. A fork formed on the last step links to its original proposal. With a final-step check, a verified branch can supply the final result. If several passing code changes differ, you decide which to keep. Optional dynamic weights use verified proposal and voting outcomes to adjust each member’s influence on later steps, within 50–150% of its baseline.
+
+### Tracking cost and recovery
+
+![Token usage in the recorded run, including input and output tokens, billed costs, truncations and recovered responses.](docs/screenshots/tokens-en.png)
+
+The planner, members, forks and retries share one budget. Parliament reserves estimated cost before sending a request, reconciles reported charges and keeps unresolved amounts reserved. The recorded solver made **275 requests** with **$0.8756 billed** and **$0.1123 reserved**. External grading was separate. The replay groups requests in tens. Local reports show aggregate token totals.
+
+| Multi-step setting | Default |
+| --- | ---: |
+| Steps | 3 |
+| Proposal output limit per request | 32,768 tokens |
+| Planning, voting and reconsideration limit per request | 8,192 tokens |
+| Additional attempts after truncation | 2 |
+
+Provider and context limits can reduce these ceilings. When a proposal cuts off, Parliament can ask the original model to continue. If the response has no usable text, or a different stage cuts off, it requests a fresh, shorter response. In this run, 26 outputs were truncated and 10 complete responses were recovered.
+
+> **How to interpret this example**
+>
+> The [bundled replay](seirei/web/replay.js) covers one closed-book Humanity’s Last Exam (HLE) math problem. Across the main chamber and nine forks, 33 of 95 proposals passed task-specific checks. The final answer from the main chamber matched the reference under exact integer arithmetic. A separate GPT-4o judge marked all eight submitted results incorrect. The replay reports the local checks. It carries no official HLE score and contains no benchmark question or solution.
+
+## Working with code
+
+Start a Linux container engine and pull the default test image. Launch Parliament from its repository with the directory you want it to work in.
 
 ```sh
 docker pull python:3.13-alpine
-```
-
-在「新建评测 → 离线示例」点「开始评测」。三个固定方案会分别尝试修复 `slugify` 函数。对比中文、重音字母和连续标点的测试结果，再查看差异。首次启动会把示例复制到 `.parliament/playground`，确认部署只修改这份副本。
-
-## 工作台示例
-
-### 选择提案送交表决
-
-在「模型议会 → 模型提案」点「提案示例」。左侧按倡议者权重排列，右侧展示提案原文。选中一份提案后，点「表决此提案」即可交给模拟议会评审。
-
-![模型提案示例，三位议员分别提出分批发布、独立复核和按风险划分测试范围的方案](docs/screenshots/proposals.png)
-
-### 下达本次命令
-
-在[命令模式](http://127.0.0.1:8765/#command)中，用户命令与宪法同级，仅本次有效。议员只表决如何实现。若有议员报告冲突，或无法完成核对，流程会暂停。
-
-核对结果会分开显示「提示可能冲突」和「核对未完成」。无法确认的回复不会自动放行。点击「重试失败的席位」并确认后，仅重新请求失败的议员，保留其他结论。重试可能产生费用。全员核对无冲突后，原任务会继续征集提案。仍有冲突或失败时，你可以手动核对并批准本次例外，或停止命令。
-
-宪法核对优先使用模型支持的 JSON Schema。Qwen3.5 Flash 的核对按[提供商的格式要求](https://www.alibabacloud.com/help/en/model-studio/qwen-structured-output)关闭思考并使用 JSON 对象模式。手动重试时改用指定函数的参数传递核对结果。工作台只校验这份报告，不执行模型返回的函数。确认例外后，已处理的错误保留在「宪法核对记录」中。
-
-每席独立提出一份方案。全院按倡议者权重从高到低讨论并表决所有提案，再对未超过否决阈值且获得双多数的提案进行**全院优先级排序**。确认发出命令时会同时核对并授权沙箱范围。获选提案由全院自动在独立副本中实现和测试。合格实现逐案表决后再排一次，第一名进入差异预览，**写入仍由你确认**。
-
-每席独立排列全部通过的方案。若有 N 案，按名次从 N−1 分递减至 0 分，乘以该席票权后加总。有效排名必须超过全院半数，缺票时可只向未提交有效排名的议员补征。同分先比较把该案排第一的票权之和，仍并列第一时由你裁决。详见[排序规则和计费](docs/guide.md#全院优先级排序)。
-
-![三席对通过的提案排序，Unicode 正则方案以 5.54 分获选并启动沙箱执行](docs/screenshots/command.png)
-
-### 比较测试结果和代码差异
-
-在离线代码评测中，Opal 和 Amber 都通过了三项测试。Opal 在匿名互评中多得一票，排名第一。点击候选可查看具体改动、测试记录和投票详情，写入前仍需你确认。
-
-![代码评测示例，三个候选按测试和投票得分排序，下方显示 Opal 对 slugify 的修改](docs/screenshots/evaluation.png)
-
-## 用在自己的项目中
-
-在 Parliament 仓库目录运行下列命令，将 `../my-project` 替换为要操作的项目目录。使用另一个端口可以保留示例会话。
-
-```sh
 python -m parliament "../my-project" --port 8766
 ```
 
-打开 [项目工作台](http://127.0.0.1:8766)，在「工作台设置」中输入自己的 OpenRouter 密钥，或在启动前通过环境变量 `OPENROUTER_API_KEY` 提供。请勿将密钥写入源码、任务描述或测试命令。
+1. Open the [folder agent](http://127.0.0.1:8766/#agent). Select a subdirectory or explicitly choose files. With folder access, members can inspect files and propose new paths within the authorized scope.
+2. Describe the change and specify trusted tests, such as `python -m unittest discover -v`. Check the models, cost estimate and files that may be sent.
+3. Members work on independent copies. Parliament runs your tests in network-disabled containers and votes on eligible changes.
+4. Inspect the diff before clicking **确认写入**. Parliament checks whether the original files changed before applying the selected patch.
 
-| 我想做什么 | 入口 | 会得到什么 |
-| --- | --- | --- |
-| 比较多种代码实现 | 新建评测 | 各方案的测试、差异、得分和可选的匿名互评 |
-| 保存项目长期要求 | 模型议会 → 用户需求 → 保存宪法 | 立即生效，无需模型或投票 |
-| 征求意见 | 用户需求 → 总统模式 | 议会只提供建议，你决定采用或放弃 |
-| 下达一次性命令 | 模型议会 → 命令模式 | 全院讨论、表决并排序，自动在授权副本执行获选提案 |
-| 先收集建议再投票 | 模型议会 → 模型提案 | 按倡议者权重排序的原文，可逐份提交表决 |
-| 让议会协作修改代码 | 模型议会 → 文件夹 Agent | 独立副本、测试结果、匿名终选和待确认的差异 |
+Without a project path, Parliament uses a local copy of [the example project](example) in `.parliament/playground`. Multi-step code verification provides a preview only. Use the folder agent or code evaluation workflow for confirmed writes.
 
-### 一次文件夹 Agent 任务
+## Decision rules
 
-假设项目里有一个负责生成网址短链接的 Python 模块。选中它所在的文件夹，使用「文件夹自主读写」，填写下面的任务。
+| Mode | What the user controls |
+| --- | --- |
+| Constitution | A standing project requirement applies to future tasks. The council cannot vote it down. |
+| President | The vote is advisory. If vetoes exceed the threshold, the run pauses for your decision. |
+| Command | A one-time instruction has constitutional priority. You approve any exception, review the ranked proposals and decide when execution starts. |
 
-> 修复 slugify，保留中文和带重音的字母，英文转为小写。把连续的空格、标点和下划线合并成一个短横线，去掉首尾短横线。保留现有函数签名，只使用 Python 标准库。
+- **Membership.** Seats require an Arena score or an assigned weight. In the council, select models manually, use all eligible models or take the top K by performance or lowest estimated cost. Either top-K list accepts extra models.
+- **Majorities.** Regular votes require a weighted majority across members and a majority of active factions. In a regular council vote, a tie or conflict goes to you for a ruling or revision. The default veto threshold is strictly above 50% of valid votes. A veto removes that proposal from ordinary consideration while other candidates continue.
+- **Debate.** Members can explain objections, answer a rebuttal and vote again. Each member’s own model makes the binary decision by default. Native Jev is optional. The original models still write speeches and perform tasks.
+- **Minority research.** In command mode, members can investigate a shared alternative when both thresholds are met. The defaults are two seats and 20% of the chamber. Only the sponsors vote on that separate report.
 
-指定测试 `python -m unittest discover -v`，点击「执行任务」并确认目录、测试和费用。默认模式下，用户任务直接交给议员在各自副本中执行和测试。开启总统模式后，议会先给出建议，只有你选择继续才会执行。合格候选按倡议者权重依次表决，第一份符合否决阈值和双多数要求的方案进入预览。
+## Local data and costs
 
-**表决通过不会直接写入。** 核对获选方案的路径和差异后，点击「确认写入」。如果原文件在此期间发生变化，工作台会中止写入。
+The server listens on `127.0.0.1` for one trusted user. Tabs connected to the same process share its key and run history. A key entered through the UI lives in server memory. Restarting clears it. Project constitutions persist as plain text in `.parliament/constitutions.sqlite3`.
 
-## Jev 决策与辩论
+Live runs send the constitution, task and authorized content to OpenRouter and the selected providers. Folder access may expose source files and candidate diffs. Choose a narrow scope and keep credentials out of prompts, files and test commands. Top-K estimates cover the initial calls. Speeches, rankings, retries, agent steps and additional votes can add cost.
 
-默认由各席模型按自己的目标独立判断，每票只能是**通过**或**否决**。也可选择[原生 Jev 1.14](https://openrouter.ai/docs/guides/community/jev)，通过同一 OpenRouter 账号逐席调用 TypeSafe 的决策模型。两种模式都由原议员模型撰写发言和执行任务。
+## Development
 
-1. 否决席单独陈述理由，全院共享。支持席有具体依据才能反驳。
-2. 按否决者权重由高到低安排双方对话，每场后全院复投。默认每题最多 5 场，最后一轮决定结果。
-3. 否决率为否决票数除以有效票数，阈值 P 默认 50%。只有**严格超过 P** 才触发质疑。模型方案立即停止，其他候选继续审议。总统模式暂停等你决定，即使全票否决也能继续。常驻宪法永不参与表决。
-4. 每席每 5 次有效决定保存一个对话分支，继承本题、个人历史与广播。分支跟随任务保存在服务内存中。间隔、阈值、辩论场数及各席目标均可调整。
-
-## 议会规则
-
-- **线上议员**必须有精确匹配的 Arena 评分或议会指定的权重。未设权重的模型可以参加普通代码评测，不能作为议员、倡议者或 Agent 执行成员。
-- **[GPT-6.3 Astra](https://openrouter.ai/openai/gpt-6.3-astra)**（`openai/gpt-6.3-astra`）采用内置榜单中 Fable 系列的最高分。当前参照 Claude Fable 5.1，议会指定分为 1511.8，票权为 1.80。该规则影响选模和计票，模型调用与费用仍按 Astra 本身计算。
-- **选模方式**包括手选、全量、正向 Top K 和最低价 Top K。两种 Top K 都能追加模型。名单按 ID 去重，每个入选的提案模型对应一个倡议名额。
-- **命令模式的输出上限**在命令输入框下方设置，默认每席每次 4,096 token。核对宪法、征集提案、讨论和提案排名分别使用这个上限。沙箱执行与代码终选（含排名）使用「Agent 每步输出上限」。调高上限可能增加费用，也可能改变 Top K 名单，需要重新估价。
-- **回复被截断时**，在任务记录中点击「调整上限并新建命令草稿」，调高上限或精简需求，再确认发起。新一轮重新征集和表决，原记录保留，工作台不会自动重发。
-- **每席权重**由评分换算，范围为 0.50 到 2.00。先算全院加权多数，再算每个派系内部的加权多数。每个有有效票的派系占一票。两项多数均同意才通过，均否决则否决，冲突或平票交由用户裁决或修订复议。
-- **费用估算**使用 OpenRouter 公开目录。Top K 按各席一次调用估价，原生 Jev 判断单独计费。追加发言、复投、执行、逐案终选和排名会产生额外调用，尤其是全量模式。确认前请核对请求上限和发送范围。
-
-## 数据边界
-
-工作台仅监听 `127.0.0.1`，面向可信的单用户环境。同一进程的页面共享任务和密钥。通过页面输入的密钥保存在服务进程内，重启后清除。浏览器会在本地保存派系和裁决等设置。
-
-常驻宪法按项目路径明文保存在本机 `.parliament/constitutions.sqlite3` 中，重启后仍生效。后续线上任务会向 OpenRouter 和所选模型供应商发送宪法全文、任务及授权内容。请勿在宪法中填写任何凭据。文件夹模式允许每位议员自行选取源码，终选还会分享候选差异。含有私密数据时请选择更小的目录或改用「逐文件授权」。指定测试在断网容器中运行，测试日志留在本地。请在[使用指南](docs/guide.md)中查看路径限制、重试策略和计费范围。
-
-## 开发与验证
-
-Python 测试使用模拟模型回复。前端测试需要 Node.js 22.7 或更高版本。将环境变量 `SEIREI_DOCKER_TESTS` 设为 `1` 可启用真实容器集成测试。
+Python tests use simulated model responses. Frontend tests require Node.js 22.7+. Set `SEIREI_DOCKER_TESTS=1` to include the container integration tests.
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/council.test.mjs tests/agent.test.mjs tests/jev.test.mjs
+node --test tests/*.test.mjs
 git rev-parse --show-object-format
 ```
 
-最后一条命令应输出 `sha256`。从 ZIP 解压的源码没有 Git 元数据，请在 Git 克隆中验证。
+The last command prints `sha256` in a Git checkout.
 
-## 许可与数据来源
+## License and attribution
 
-Parliament 的项目代码采用 [Apache License 2.0](LICENSE)。内置文本评分来自 [LMArena 数据集](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)，适用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。模型 ID 映射参考 [llm-pareto](https://github.com/KaidevLabs/llm-pareto)。第三方归属和处理方式见 [NOTICE](NOTICE)。
+Parliament is licensed under [Apache 2.0](LICENSE). The bundled text rankings come from the [LMArena dataset](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Model ID mappings draw on [llm-pareto](https://github.com/KaidevLabs/llm-pareto). See [NOTICE](NOTICE) for details.

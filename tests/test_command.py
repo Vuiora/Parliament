@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from seirei.engine import ACTIVE, Workbench
+from seirei.minority import settings, threshold
 from seirei.pricing import arena_scores
 from seirei.router import OpenRouter
 
@@ -52,6 +53,209 @@ class CommandTests(unittest.TestCase):
 
     def action(self, view, action, **extras):
         return self.app.agent_action({"id": view["id"], "action": action, "confirm": True} | extras)
+
+    def research_task(self, size, opponents, *, choices=None, votes=None, config=None, revote=None):
+        models = [f"seat/member-{i}" for i in range(size)]
+        self.app.catalog = models
+        self.enterContext(patch.dict(arena_scores(), dict.fromkeys(models, 1300)))
+
+        def judge(model, state, *_):
+            if state["candidate"]["kind"] == "minorityStudy":
+                return (votes or {}).get(model, "yes")
+            against = revote if revote is not None and state["history"] else opponents
+            return "no" if state["topic"] == "C1" and model in models[:against] else "yes"
+
+        def chat(model, system, payload):
+            stage = payload["stage"]
+            if stage == "rank":
+                return rank(payload)
+            if stage == "counter":
+                if revote is not None:
+                    first = next(m for m in payload["state"]["broadcasts"] if m["role"] == "veto")
+                    return {"replies": [{"id": first["id"], "text": "有验证依据"}]}
+                return {"replies": []}
+            if stage == "nominate":
+                return {"direction": "替代路径" + str(models.index(model) % 2)}
+            if stage == "endorse":
+                return {"choice": choices[models.index(model)] if choices else "D1"}
+            if stage == "investigate":
+                return {"finding": "内部材料 " + model}
+            if stage == "synthesize":
+                return {"title": "独立报告", "content": payload["direction"]}
+            return {"text": "核对范围"}
+
+        self.client.chat.side_effect = chat
+        self.client.judge.side_effect = judge
+        return self.task | {"models": models, "allModels": True, "confirmedCount": size,
+                            "agentGroups": dict.fromkeys(models, "build"), "jev": {"minority": config or {}}}
+
+    def test_research_settings_are_opt_in_and_only_for_commands(self):
+        self.assertEqual(settings({}), {"minSeats": 2, "percent": 20})
+        self.assertEqual([threshold(settings({}), n) for n in (5, 10, 11, 20)], [2, 2, 3, 4])
+        self.assertEqual(threshold(settings({"minSeats": 3, "percent": 25}), 17), 5)
+        for value in (True, None, {"minSeats": 1}, {"minSeats": 501}, {"percent": 50},
+                      {"percent": False}, {"percent": 0}, {"percent": 2.5}, {"members": ["seat/a"]}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.app.prepare(self.task | {"jev": {"minority": value}})
+        for president in (True, False):
+            with self.assertRaisesRegex(ValueError, "仅适用于命令模式"):
+                self.app.prepare(self.task | {"commandMode": False, "presidentMode": president,
+                                              "jev": {"minority": {}}})
+        data = self.research_task(5, 2)
+        del data["jev"]
+        self.assertNotIn("minority", self.wait(self.app.start(data))["command"])
+        self.assertFalse(any(c.args[2]["stage"] == "nominate" for c in self.client.chat.call_args_list))
+
+    def test_final_minority_alone_researches_and_votes_without_affecting_command(self):
+        data = self.research_task(10, 3, revote=2)
+        data["jev"].update(mode="native", forkEvery=1)
+        result = self.wait(self.app.start(data))
+        command, models = result["command"], data["models"]
+        study, = command["minority"]["studies"]
+        group, = study["groups"]
+        self.assertEqual(group["members"], models[:2])
+        self.assertEqual(group["result"]["outcome"], "yes")
+        self.assertEqual(group["votes"], dict.fromkeys(models[:2], "yes"))
+        self.assertEqual(group["lead"], models[0])
+        self.assertEqual(command["minority"]["required"], 2)
+        self.assertEqual(command["selected"], "C1")
+        self.assertEqual(result["userDecision"], "pending")
+        self.assertEqual(set(command["ranking"]["ids"]), {f"C{i+1}" for i in range(10)})
+        self.assertNotIn("独立报告", json.dumps(result["task"], ensure_ascii=False))
+        self.assertNotIn(group["id"], str(result["jev"]))
+        self.assertEqual(len(result["jev"]["topics"]), 10)
+        for model, system, payload in (c.args for c in self.client.chat.call_args_list):
+            if payload["stage"] in ("nominate", "endorse", "investigate", "synthesize"):
+                self.assertIn(model, models[:2])
+                self.assertNotIn("history", payload)
+            else:
+                self.assertNotIn("内部材料", str(payload))
+        internal = [c.args for c in self.client.judge.call_args_list if c.args[1]["topic"] == group["id"]]
+        self.assertCountEqual([args[0] for args in internal], models[:2])
+        self.assertTrue(all(args[3] == "native" and not args[1]["broadcasts"] for args in internal))
+        self.sandbox.check.assert_not_called()
+
+    def test_research_requires_a_strict_minority_and_explicit_matching_signatures(self):
+        for size, no, choices, config, expected in (
+                (11, 2, None, {}, "belowThreshold"), (6, 2, None, {"minSeats": 3}, "belowThreshold"),
+                (6, 3, None, {}, "notMinority"), (5, 2, ["D1", "D2"], {}, "noConsensus"),
+                (5, 2, ["D1", ""], {}, "noConsensus"), (5, 2, ["D1", ["D1", "D2"]], {}, "noConsensus")):
+            with self.subTest(size=size, no=no, choices=choices):
+                self.client.reset_mock()
+                data = self.research_task(size, no, choices=choices, config=config)
+                study, = self.wait(self.app.start(data))["command"]["minority"]["studies"]
+                self.assertEqual(study["state"], expected)
+                self.assertEqual(study["groups"], [])
+                phases = [c.args[2]["stage"] for c in self.client.chat.call_args_list]
+                self.assertNotIn("investigate", phases)
+                self.assertEqual("nominate" in phases, expected == "noConsensus")
+        data = self.research_task(5, 2)
+        data["jev"]["vetoPercent"] = 30
+        run = self.wait(self.app.start(data))
+        self.assertEqual(run["command"]["minority"]["studies"], [])
+        self.assertEqual(run["command"]["selected"], "C2")
+
+    def test_twenty_seats_two_isolated_groups_and_invalid_internal_votes(self):
+        choices = ["D1"]*4 + ["D2"]*4 + ["invalid"]
+        data = self.research_task(20, 9, choices=choices, votes={"seat/member-0": "no", "seat/member-1": "no",
+                                                                "seat/member-4": "maybe", "seat/member-5": None})
+        run = self.wait(self.app.start(data))
+        record = run["command"]["minority"]
+        self.assertEqual(record["required"], 4)
+        study, = record["studies"]
+        first, second = study["groups"]
+        self.assertEqual(first["result"]["outcome"], "disputed")
+        self.assertEqual(second["result"]["outcome"], "insufficient")
+        self.assertEqual(len(study["errors"]), 3)
+        self.assertEqual(run["command"]["selected"], "C1")
+        for group, members in zip((first, second), (data["models"][:4], data["models"][4:8])):
+            self.assertEqual(group["members"], members)
+            for model, state, *_ in (c.args for c in self.client.judge.call_args_list):
+                if state["topic"] == group["id"]:
+                    self.assertIn(model, members)
+                    self.assertEqual(state["candidate"]["findings"], ["内部材料 " + m for m in members])
+
+    def test_offline_command_example_runs_research_without_touching_final_votes(self):
+        self.app.allow_demo = True
+        for path in ("slug.py", "test_slug.py"):
+            (self.root / path).write_text("pass")
+        run = self.wait(self.app.start({"kind": "decision", "demo": True, "agent": {},
+                                        "commandMode": True, "jev": {"minority": {}}}))
+        self.assertEqual(len(run["rows"]), 5)
+        study, = run["command"]["minority"]["studies"]
+        group, = study["groups"]
+        self.assertEqual(group["result"]["yes"], 2)
+        self.assertEqual(run["execution"]["state"], "preview")
+        self.assertEqual(run["command"]["selected"], "C1")
+        self.assertNotIn(group["id"], str(run["execution"]))
+        self.app.client.assert_not_called()
+
+    def test_top_k_includes_extra_seats_and_rechecks_the_research_settings(self):
+        data = self.research_task(11, 3)
+        catalog = [{"id": model, "pricing": {"prompt": "0", "completion": "0"}} for model in data["models"]]
+        # Keep the manual addition outside the top ten, independently of model ID ordering.
+        self.enterContext(patch.dict(arena_scores(), {data["models"][-1]: 1200}))
+        data.update(allModels=False, topK=10, topKMode="performance", extraModels=[data["models"][-1]],
+                    maxTokens=4096)
+        with patch.object(self.app.prices, "catalog", return_value=catalog):
+            quote = self.app.estimate(data)
+            data.update(models=[item["model"] for item in quote["items"]], quoteId=quote["quoteId"])
+            self.assertEqual(len(data["models"]), 11)
+            with self.assertRaisesRegex(ValueError, "重新估价"):
+                self.app.start(data | {"jev": {"minority": {"percent": 33}}})
+            self.app.client.assert_not_called()
+            run = self.wait(self.app.start(data))
+        self.assertEqual(run["command"]["minority"]["required"], 3)
+        study, = run["command"]["minority"]["studies"]
+        self.assertEqual(len(study["groups"][0]["members"]), 3)
+
+    def test_cancelling_during_research_prevents_internal_votes_and_execution(self):
+        data = self.research_task(5, 2)
+        chat = self.client.chat.side_effect
+        entered, release = threading.Event(), threading.Event()
+
+        def block(model, system, payload):
+            if payload["stage"] == "investigate":
+                entered.set()
+                release.wait(3)
+            return chat(model, system, payload)
+
+        self.client.chat.side_effect = block
+        view = self.app.start(data | {"autoExecute": True})
+        self.assertTrue(entered.wait(2))
+        self.app.get(view["id"]).cancel()
+        release.set()
+        end = self.wait(view, "cancelled")
+        study, = end["command"]["minority"]["studies"]
+        self.assertEqual(study["state"], "cancelled")
+        self.assertEqual(study["groups"][0]["votes"], {})
+        self.assertNotIn("approvedPlan", end["task"])
+        self.assertNotIn("ranking", end["command"])
+        self.sandbox.check.assert_not_called()
+
+    def test_internal_rejection_and_research_errors_leave_original_plan_eligible(self):
+        data = self.research_task(5, 2, votes={"seat/member-0": "no", "seat/member-1": "no"})
+        chat = self.client.chat.side_effect
+
+        def fail(model, system, payload):
+            if payload["stage"] == "investigate":
+                raise ValueError("研究请求失败")
+            return chat(model, system, payload)
+
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                self.client.chat.side_effect = fail if broken else chat
+                end = self.wait(self.app.start(data))
+                study, = end["command"]["minority"]["studies"]
+                group, = study["groups"]
+                if broken:
+                    self.assertEqual(len(study["errors"]), 2)
+                    self.assertEqual(group["state"], "incomplete")
+                    self.assertNotIn("result", group)
+                else:
+                    self.assertEqual(group["result"]["outcome"], "challenged")
+                self.assertEqual(end["command"]["selected"], "C1")
+                self.assertEqual(end["userDecision"], "pending")
 
     def test_majority_veto_on_revote_eliminates_only_current_plan(self):
         models = self.models + ["seat/d"]

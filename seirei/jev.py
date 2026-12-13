@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import agent
+from . import agent, minority
 from .demo import SEATS
 from .factions import GROUPS
 from .router import ReplyError
@@ -27,9 +27,11 @@ def veto(rows, percent):
 
 
 def settings(data):
-    if not isinstance(data, dict) or set(data) - DEFAULTS.keys() - {"goals"}:
+    if not isinstance(data, dict) or set(data) - DEFAULTS.keys() - {"goals", "minority"}:
         raise ValueError("请检查 Jev 设置")
     result = DEFAULTS | data
+    if "minority" in data:
+        result["minority"] = minority.settings(data["minority"])
     if result["mode"] not in ("member", "native"):
         raise ValueError("请选择议员模型或原生 Jev")
     for key, name, low, high in (("forkEvery", "分支间隔", 1, 100), ("vetoPercent", "质疑阈值", 0, 100),
@@ -110,6 +112,10 @@ class Debate:
         with self.lock:
             self.info["phase"] = name
 
+    def count(self, rows):
+        votes = [{"model": r["model"], "choice": r["state"]} for r in rows]
+        return agent.tally(votes, self.groups, ("yes", "no")), veto(rows, self.config["vetoPercent"])
+
     def ballot(self, pool, provider, topic, rows, question):
         def cast(row):
             with self.lock:
@@ -136,9 +142,7 @@ class Debate:
         list(pool.map(cast, rows))
         if self.stopped.is_set():
             return
-        votes = [{"model": r["model"], "choice": r["state"]} for r in rows]
-        result = agent.tally(votes, self.groups, ("yes", "no"))
-        counts = veto(rows, self.config["vetoPercent"])
+        result, counts = self.count(rows)
         with self.lock:
             topic["rounds"].append({**counts,
                                     "votes": {r["model"]: r["state"] for r in rows},

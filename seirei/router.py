@@ -97,7 +97,7 @@ def invalid_constant(_):
     raise ReplyError("format", "模型回复包含无效的 JSON 数值")
 
 
-def answer_text(message):
+def answer_text(message, *, preserve_spacing=False):
     if message.get("refusal"):
         raise ReplyError("refused", "模型拒绝回答，未返回可用结果")
     content = message.get("content")
@@ -119,13 +119,13 @@ def answer_text(message):
         content = ""
     if not isinstance(content, str):
         raise ReplyError("format", "模型回复的正文类型不受支持")
-    text = content.strip().lstrip("\ufeff").strip()
+    text = content if preserve_spacing else content.strip().lstrip("\ufeff").strip()
     # Some providers put a delimited reasoning block in the answer channel.
     # Do not treat any examples from that block as the final ballot.
-    if text.startswith("<think>"):
+    if text.lstrip("\ufeff \t\n\r").startswith("<think>"):
         _, closed, tail = text.partition("</think>")
-        text = tail.strip() if closed else ""
-    if not text:
+        text = (tail if preserve_spacing else tail.strip()) if closed else ""
+    if not text.strip():
         raise ReplyError("empty", "模型没有返回可用正文，可能只生成了推理内容")
     return text
 
@@ -156,7 +156,7 @@ def check_report_text(message, finish):
     return report["arguments"]
 
 
-def parse_reply(data, max_tokens=None, *, ballot=False, check=False, report=False):
+def parse_reply(data, max_tokens=None, *, ballot=False, check=False, report=False, prefix=""):
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ReplyError("empty", "OpenRouter 未返回唯一可用的模型回复")
@@ -177,7 +177,9 @@ def parse_reply(data, max_tokens=None, *, ballot=False, check=False, report=Fals
     else:
         if finish not in ("stop", None) or message.get("tool_calls") or message.get("function_call"):
             raise ReplyError("format", "模型没有正常结束文本回复，未采用结果")
-        text = answer_text(message)
+        text = answer_text(message, preserve_spacing=bool(prefix))
+        if prefix:
+            text = (prefix + text).strip()
         # Only accept whole replies. Never extract an example from prose or repair an action.
         if ballot:
             text = BALLOT_LABEL.sub("", text, count=1)

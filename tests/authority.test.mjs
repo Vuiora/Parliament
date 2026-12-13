@@ -56,6 +56,28 @@ test("ranking details preserve ties, distinguish missing ballots and escape labe
   assert.doesNotMatch(controls.panel({...run,state:"running"},"final"),/rankReview/);
 });
 
+test("only the separate minority panel shows findings and internal results without execution controls",()=>{
+  const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
+  const group={id:"C1-D1",state:"finished",title:"<report>",content:"<body>",direction:"<method>",
+    members:["a","b"],lead:"a",votes:{a:"yes",b:"yes"},findings:{a:"<finding>",b:"valid"},
+    result:{outcome:"yes",yes:2,no:0,valid:2,total:200,active:1,scores:{yes:{units:200,parties:["build"]}}}};
+  const study={parent:"C1",opponents:["a","b"],state:"finished",groups:[group],endorsements:{a:"D1",b:"D1"},
+    directions:[{id:"D1",text:"<method>",model:"a"}],errors:[{model:"b",stage:"nominate",error:"<error>"}]};
+  const run={task:{commandMode:true,agent:{}},state:"running",rows:[],jev:{topics:[]},
+    command:{phase:"minority",checks:{},minority:{minSeats:2,percent:20,required:2,studies:[study]}}};
+  const html=controls.report(run);
+  assert.match(html,/C1-D1 · &lt;report>/);
+  assert.match(html,/组内通过/);
+  assert.match(html,/赞成票权 100.0%/);
+  assert.match(html,/2 席联署 a、b/);
+  assert.doesNotMatch(html,/<(report|body|method|finding|error)>|agentStart|rankReview|agentApply/);
+  group.result.outcome="insufficient";
+  assert.match(controls.report(run),/有效票未过半/);
+  delete run.command.minority;
+  run.command.phase="voting";
+  assert.doesNotMatch(controls.report(run),/少数派/);
+});
+
 test("the command limit is separate from the execution budget and respects older services",()=>{
   const controls=commands({...helpers,modelName:m=>m,weight:()=>({units:100})});
   const input='<input id="maxTokens" value="6000">';

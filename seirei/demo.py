@@ -52,6 +52,8 @@ SOLUTIONS = {
 class Demo:
     def judge(self, model, state, question, mode):
         if (state["candidate"] or {}).get("kind") == "commandPlan":
+            if model in SEATS:
+                return "no" if state["topic"] == "C1" and model in SEATS[:2] else "yes"
             return "no" if model == "demo/cobalt" and not state["history"] else "yes"
         if state["candidate"]:
             return "yes"
@@ -73,11 +75,22 @@ class Demo:
             return {"order": order}
         if payload["stage"] == "check":
             return {"conflict": "离线演示无法判断自定义宪法，请手动核对本次任务与宪法是否冲突。"}
+        if payload["stage"] == "nominate":
+            return {"direction": "用逐字符扫描替代正则，遇到下一个有效字符才补分隔符。" if model == SEATS[0] else ""}
+        if payload["stage"] == "endorse":
+            return {"choice": "D1"}
+        if payload["stage"] == "investigate":
+            return {"finding": ("用 isalnum() 判断中文和重音字母。例如 É_中 应得到 é-中。"
+                                if model == SEATS[0] else "连续标点只记录一个待插入的分隔符，尾部不补。例：a...b! 应得到 a-b。")}
+        if payload["stage"] == "synthesize":
+            return {"title": "单次扫描，延迟插入短横线",
+                    "content": "转小写后逐字符检查。遇到分隔符时置位，下一个字母或数字到来且已有输出时才插入短横线。"
+                               "用 É_中 和 a...b! 验证多语言与边界。此方案仍需实际测试。"}
         stage, state = payload["stage"], payload["state"]
         code = "agent" in state["context"] or "tests" in state["context"]
         if stage == "review":
             return {"text": ("用多语言用例验证非英文字符能否保留。", "还应测试连续标点和下划线。",
-                             "建议增加全部字符均为分隔符的边界用例。")[self._speaker_index(model)]}
+                             "建议增加全部字符均为分隔符的边界用例。")[self._speaker_index(model) % 3]}
         if stage == "counter":
             targets = [m for m in state["broadcasts"] if m["role"] == "veto"]
             item = targets[self._speaker_index(model) % len(targets)]
@@ -101,6 +114,9 @@ class Demo:
 
     def propose(self, model, task):
         if task.get("commandMode"):
+            if model in SEATS:
+                title = ("先统一分隔符再合并", "按标点拆分再拼接", "逐字符过滤", "使用 Unicode 正则", "先分词再小写")[SEATS.index(model)]
+                return {"title": title, "content": title + "，保留多语言字符，运行指定的三组测试。"}
             return {"title": ("使用 Unicode 正则", "按英文字符筛选", "逐字符处理分隔符")[self._speaker_index(model)],
                     "content": SOLUTIONS[model][0] + "运行指定的三组测试，检查多语言和边界输入。"}
         title, content = PROPOSALS[model]
@@ -133,6 +149,8 @@ class Demo:
         return {"choice": "yes", "reason": "该方案已通过给定的全部验收测试。"}
 
     def generate(self, model, task, snapshot):
+        if model in SEATS:
+            model = "demo/opal" if SEATS.index(model) % 2 else "demo/amber"
         summary, content = SOLUTIONS[model]
         return {"summary": summary, "files": [{"path": "slug.py", "content": content}]}
 

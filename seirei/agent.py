@@ -96,7 +96,7 @@ def weight(model):
     return math.floor(100 * max(.5, min(2, 2 ** ((score - 1300) / 250))) + .5)
 
 
-def tally(rows, groups, choices):
+def tally(rows, groups, choices, *, weights=None):
     """Require the same strict majority in the chamber and among active parties."""
     totals, counts = Counter(), Counter()
     parties = defaultdict(Counter)
@@ -105,7 +105,7 @@ def tally(rows, groups, choices):
         if choice not in choices:
             continue
         model = row["model"]
-        units = weight(model)
+        units = weight(model) if weights is None else weights[model]
         counts[choice] += 1
         totals[choice] += units
         parties[groups[model]][choice] += units

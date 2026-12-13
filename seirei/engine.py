@@ -9,12 +9,16 @@ from datetime import datetime
 
 from .demo import Demo, MOTION, OPTIONS, SEATS, SOLUTIONS, TOPIC
 from .constitution import Constitution
-from . import agent, factions, jev
+from . import agent, evidence, factions, jev, minority
 from .pricing import PriceSheet, has_weight, output_limit, require_weights, top_settings
 from .limits import RequestGate
 from .priority import Election
 from .project import Snapshot
 from .router import OpenRouter, ReplyError, command_mandate
+from .steps import Council
+from .step_files import FileProblem
+from .step_provider import (AUX_TOKENS, PROPOSAL_TOKENS, RECOVERY_ATTEMPTS, Meter, StepProvider,
+                            catalog_for_steps, money, strongest)
 
 
 def field(value, limit, label, optional=False):
@@ -190,6 +194,71 @@ class Job:
                 row.update(state="error", **failure(exc))
 
 
+class StepJob(Job):
+    """Separate, read-only task type. Never deploy or inherit old conversations."""
+    def __init__(self, task, provider, catalog, root, sandbox):
+        super().__init__(task, provider)
+        self.meter = Meter(task["budget"])
+        self.catalog = catalog
+        self.snapshot = None
+        rules = evidence.rules_for(task["verification"], task["k"], task["prompt"])
+        if rules["mode"] == "sandbox":
+            editable, readonly = rules.get("editable"), rules.get("readonly", [])
+            if not isinstance(editable, list) or not editable or not isinstance(readonly, list):
+                raise ValueError("请指定可修改文件，并检查只读文件列表")
+            self.snapshot = Snapshot.take(root, editable + readonly, editable, rules.get("support", []))
+            self.verifier = evidence.Verifier(rules, sandbox=sandbox, digest=sandbox.check(),
+                                              support=self.snapshot.support)
+        else:
+            self.verifier = evidence.Verifier(rules)
+
+    def view(self, short=False, focus=None):
+        info = super().view(short, focus)
+        if not short:
+            info["meter"] = self.meter.status()
+        return info
+
+    def process(self):
+        def publish(info):
+            with self.lock:
+                self.info["steps"] = info
+
+        task = self.task
+        calls = StepProvider(self.provider, self.catalog, self.meter, task["maxTokens"],
+                             aux_tokens=task["auxTokens"], recovery_attempts=task["recoveryAttempts"])
+        problem = FileProblem(self.snapshot.files, self.snapshot.editable) if self.snapshot else None
+        solver = Council(task["planner"], task["models"], task["agentGroups"], calls,
+                         k=task["k"], threshold=task["vetoPercent"], stopped=self.stopped, publish=publish,
+                         problem=problem, verifier=self.verifier, dynamic=task["dynamicWeights"])
+        state = solver.run(task["prompt"])
+        with self.lock:
+            if not self.stopped.is_set():
+                self.info["state"] = "finished"
+                for row in self.rows:
+                    row["state"] = "finished"
+                self.info["answer"] = state["resolution"]["answer"]
+                if self.snapshot and solver.selected_problem:
+                    self.info["solutionDiff"] = self.snapshot.diff(solver.selected_problem.contents)
+                elif self.snapshot and state["resolution"]["state"] == "conflict":
+                    self.info["alternatives"] = {
+                        source: self.snapshot.diff(solver.artifacts[source].contents)
+                        for source in state["resolution"]["choices"]}
+
+    def resolve(self, source):
+        with self.lock:
+            decision = self.info.get("steps", {}).get("resolution", {})
+            if (self.info["state"] != "finished" or decision.get("state") != "conflict"
+                    or source not in self.info.get("alternatives", {})):
+                raise ValueError("只能裁决尚未处理且核验通过的分支")
+            steps = self.info["steps"]
+            chosen = steps.get("alternatives", {}).get(source)
+            if chosen is None:
+                chosen = next(c for c in steps["chambers"] if c["id"] == source)
+            decision.update(state="decided", source=source, answer=chosen["result"])
+            self.info.update(answer=chosen["result"], solutionDiff=self.info["alternatives"][source])
+            return self.view()
+
+
 class Proposals(Job):
     def process(self):
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -306,6 +375,10 @@ class Command(Decision):
     def __init__(self, task, context, provider):
         super().__init__(task, context, provider)
         self.command = {"phase": "checking", "checks": {}}
+        if "minority" in task["jev"]:
+            config = task["jev"]["minority"]
+            self.command["minority"] = {**config, "required": minority.threshold(config, len(self.rows)),
+                                        "studies": []}
         self.passed = {}
         self.election = None
         self.info["command"] = self.command
@@ -369,10 +442,19 @@ class Command(Decision):
             with self.lock:
                 if self.stopped.is_set():
                     return
-                if topic["challenged"] or topic["result"]["outcome"] != "yes":
+                if topic["challenged"]:
                     continue
-                self.passed[plan["id"]] = (plan, seats)
+                if topic["result"]["outcome"] == "yes":
+                    self.passed[plan["id"]] = (plan, seats)
+                if "minority" not in self.command or not topic["rounds"][-1]["no"]:
+                    continue
+                study = minority.Study(self.debate, self.command["minority"], topic)
+                self.command["minority"]["studies"].append(study.info)
+                self.command["phase"] = "minority"
+            study.run(self.provider, plan)
         with self.lock:
+            if self.stopped.is_set():
+                return
             if not self.passed:
                 self.command.update(phase="unresolved")
                 self.agent.info.update(state="unresolved", error="没有提案满足否决阈值和双多数要求，未启动执行。")
@@ -691,10 +773,65 @@ class Workbench:
             if task.get("kind") != "decision":
                 raise ValueError("Jev 仅用于议会表决")
             task["jev"] = jev.settings(data.get("jev", {}))
+            if "minority" in task["jev"] and not command:
+                raise ValueError("少数派独立研究仅适用于命令模式的提案讨论")
+            if "minority" in task["jev"] and task["demo"]:
+                # The original three-seat command example cannot have a two-seat minority.
+                task["models"] = SEATS[:5]
         return task, context
+
+    def step_directory(self):
+        catalog = catalog_for_steps(self.prices.catalog())
+        planner = strongest(catalog)
+        return {"planner": planner, "models": sorted((m for m in catalog if m != planner),
+                                                     key=agent.weight, reverse=True)}
+
+    def resolve_steps(self, data):
+        run = self.get(field(data.get("id"), 64, "任务编号"))
+        if not isinstance(run, StepJob) or data.get("confirm") is not True:
+            raise ValueError("请确认要采用的多步求解结果")
+        return run.resolve(field(data.get("source"), 64, "分支编号"))
+
+    def _prepare_steps(self, data):
+        if data.get("confirm") is not True or set(data) - {
+            "kind", "confirm", "prompt", "planner", "models", "agentGroups", "constitutionRevision",
+            "budget", "k", "maxTokens", "auxTokens", "recoveryAttempts", "vetoPercent", "verification", "dynamicWeights"
+        }:
+            raise ValueError("请确认多步求解名单与预算，不可混用执行授权或其他模式")
+        catalog = catalog_for_steps(self.prices.catalog())
+        planner = strongest(catalog)
+        if data.get("planner") != planner:
+            raise ValueError("拆题模型已变更，请重新打开多步求解")
+        models = data.get("models")
+        if (not isinstance(models, list) or not 2 <= len(models) <= 100
+                or any(not isinstance(m, str) or m not in catalog or m == planner for m in models)
+                or len(set(models)) != len(models)):
+            raise ValueError("请选择 2 至 100 名不同的有权重议员，拆题模型不参与")
+        k, threshold = data.get("k", 3), data.get("vetoPercent", 50)
+        if type(k) is not int or not 2 <= k <= 20 or type(threshold) is not int or not 0 <= threshold <= 100:
+            raise ValueError("步骤数应为 2 至 20，否决率应为 0 至 100")
+        budget = money(data.get("budget"))
+        dynamic = data.get("dynamicWeights", True)
+        if type(dynamic) is not bool:
+            raise ValueError("请明确选择是否启用动态票权")
+        if not 0 < budget <= 10000:
+            raise ValueError("预算须大于 0 且不超过 10,000 美元")
+        tokens = output_limit(data.get("maxTokens", PROPOSAL_TOKENS))
+        aux_tokens = output_limit(data.get("auxTokens", min(tokens, AUX_TOKENS)))
+        retries = data.get("recoveryAttempts", RECOVERY_ATTEMPTS)
+        if type(retries) is not int or not 0 <= retries <= RECOVERY_ATTEMPTS:
+            raise ValueError("截断后追加请求次数须为 0 至 2 次")
+        task = dict(kind="steps", demo=False, allModels=False, planner=planner, models=models,
+                    verification=data.get("verification", {}), dynamicWeights=dynamic,
+                    agentGroups=agent.roster(models, data.get("agentGroups"), False),
+                    prompt=field(data.get("prompt"), 8000, "问题"), k=k, vetoPercent=threshold,
+                    budget=str(budget), maxTokens=tokens, auxTokens=aux_tokens, recoveryAttempts=retries)
+        return task, catalog
 
     def _prepare(self, data):
         kind = data.get("kind", "code")
+        if kind == "steps":
+            return self._prepare_steps(data)
         if kind not in ("code", "decision", "proposals"):
             raise ValueError("未知任务类型")
         if data.get("extraModels") and "topK" not in data:
@@ -760,6 +897,8 @@ class Workbench:
 
     def prepare_retry(self, data):
         previous = self.get(field(data.get("retryOf"), 64, "原任务编号"))
+        if isinstance(previous, StepJob):
+            raise ValueError("多步求解不能跨分支单独补票")
         if previous.task.get("constitutionRevision") != self.constitution.read()["revision"]:
             raise ValueError("项目宪法已更新，请重新发起任务")
         if previous.task.get("presidentMode") and previous.info.get("userDecision") != "pending":
@@ -825,7 +964,9 @@ class Workbench:
                     raise ValueError("任务、排序、模型名单或价格已变化，请重新估价并确认")
                 task.update(models=selected, estimate=estimate)
             provider = Demo() if demo else self.client(task.get("maxTokens"))
-            if task.get("kind") == "proposals":
+            if task.get("kind") == "steps":
+                run = StepJob(task, provider, context, self.root, self.sandbox)
+            elif task.get("kind") == "proposals":
                 run = Proposals(task, provider)
             elif task.get("kind") == "decision":
                 if "jev" in task:

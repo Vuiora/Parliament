@@ -1,7 +1,12 @@
 const phases={checking:"核对命令与宪法",conflict:"等待处理核对结果",proposing:"各席独立提案",
-  voting:"全院讨论与表决",approved:"提案已通过 · 等待下令",dismissed:"已由你停止",
+  voting:"全院讨论与表决",minority:"少数派独立研究",approved:"提案已通过 · 等待下令",dismissed:"已由你停止",
   ranking:"正在汇总全院排名",needsRanks:"等待补征排名",rankTie:"并列第一 · 等待裁决",
   unresolved:"本轮没有可执行提案",executing:"已启动议会执行"};
+const studyStages={pending:"等待研究",belowThreshold:"反对席数不足",notMinority:"反对者未占少数",
+  nominate:"征集替代方向",noDirection:"未提出有效方向",endorse:"征集联署",noConsensus:"没有方向达标",
+  research:"组内研究中",investigate:"独立研究中",synthesize:"汇总研究成果",ballot:"组内表决中",
+  incomplete:"研究材料不足",withdrawn:"已撤回",finished:"已完成",cancelled:"已停止"};
+const votes={yes:"通过",no:"否决",disputed:"未达双多数",insufficient:"有效票未过半",challenged:"否决率超过 P"};
 
 export function views({esc,btn,modelName,weight}) {
   const name=m=>esc(modelName(m));
@@ -30,6 +35,40 @@ export function views({esc,btn,modelName,weight}) {
       <p>每席核对一次，遇到限流最多追加两次重试，可能产生费用。${run.task.maxTokens?`每次输出上限 ${esc(run.task.maxTokens)} token。`:""}</p>
       <p>全部核对通过后，${run.rows.length} 席将按原设置继续提案、讨论和表决。仍有冲突或失败时保持暂停。${run.task.autoExecute?"选出最高分提案后，将按原授权自动在副本执行，写入仍需确认。":"执行仍需你下令。"}</p>
       <div class="actions">${btn("close","取消","outline")}${btn("confirmRecheck","确认重试核对","primary",`data-id="${esc(run.id)}"`)}</div>`;
+  }
+
+  function researchGroup(g,stopped) {
+    const r=g.result, status=r?votes[r.outcome]:stopped&&["pending","investigate","synthesize","ballot"].includes(g.state)?"已停止":studyStages[g.state];
+    return `<details class="study-group" data-log="group-${esc(g.id)}">
+      <summary><b>${esc(g.id)} · ${esc(g.title||g.direction)}</b> · ${g.members.length} 席联署
+        <span class="${r?.outcome==="yes"?"positive":r?"negative":""}">${r?"组内":""}${status}</span></summary>
+      <p>研究方向 · ${esc(g.direction)}</p>
+      ${g.content?`<p class="verbatim">${esc(g.content)}</p>`:""}
+      ${r?`<div class="jev-score"><span class="positive">通过 ${r.yes}</span><span class="negative">否决 ${r.no}</span>
+        <span>有效 ${r.valid} / ${g.members.length} 席 · 赞成票权 ${r.total?(100*r.scores.yes.units/r.total).toFixed(1)+"%":"—"} · 支持派系 ${r.scores.yes.parties.length} / ${r.active}</span></div>`:""}
+      ${g.members.map(m=>`<div class="jev-line ${g.votes[m]==="no"?"veto":""}"><b>${name(m)}</b>${g.lead===m?" · 汇总人":""}
+        ${r?" · "+(votes[g.votes[m]]||"无有效票"):""}<p class="verbatim">${esc(g.findings[m])}</p></div>`).join("")}
+    </details>`;
+  }
+
+  function research(data,state) {
+    if (!data) return "";
+    const count=data.studies.reduce((n,s)=>n+s.groups.length,0);
+    const stopped=state==="cancelled"||state==="failed";
+    return `<section class="command-report minority-report">
+      <div class="line tools"><b>少数派独立研究</b><span class="label">${count} 个小组</span>
+        <small>至少 ${data.minSeats} 席且占全院 ${data.percent}% · 本轮需 ${data.required} 席</small></div>
+      <p class="small">仅联署者参与研究和内部表决。结果不进入全院排名，不触发执行。</p>
+      ${data.studies.map(s=>s.groups.map(g=>researchGroup(g,stopped)).join("")).join("")}
+      ${data.studies.length?`<details data-log="study-log"><summary>联署记录 · ${data.studies.length} 案</summary>
+        ${data.studies.map(s=>`<div class="jev-topic"><b>${esc(s.parent)} · ${s.opponents.length} 席反对 · ${studyStages[s.state]}</b>
+          ${s.directions.map(d=>{
+            const signers=s.opponents.filter(m=>s.endorsements[m]===d.id);
+            return `<p>${esc(d.id)} · ${esc(d.text)}<br><small>${name(d.model)} 提出 · ${signers.length} 席联署 ${signers.map(name).join("、")}</small></p>`;
+          }).join("")}
+          ${s.errors.map(e=>`<small class="negative">${name(e.model)} · ${studyStages[e.stage]} · ${esc(e.error)}</small>`).join("")}
+        </div>`).join("")}</details>`:`<small>${state==="finished"||stopped?"未触发联署":"等待符合条件的提案"}</small>`}
+    </section>`;
   }
 
   function report(run) {
@@ -65,7 +104,7 @@ export function views({esc,btn,modelName,weight}) {
             <p class="verbatim">${esc(r.content||r.error)}</p></details>`;
         }).join("")}</details>`:""}
       ${!pending&&state==="finished"&&!run.execution.members.length&&!task.demo?btn("reconsider","调整命令","link"):""}
-    </section>`;
+    </section>${research(command.minority,state)}`;
   }
   function confirm(run,exception) {
     return `<p class="verbatim">${esc(run.task.prompt)}</p>
